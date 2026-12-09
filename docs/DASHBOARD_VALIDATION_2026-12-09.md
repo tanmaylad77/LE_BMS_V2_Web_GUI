@@ -89,3 +89,13 @@ All 14 read-only acceptance checks passed across 50 snapshots in 36.72 seconds. 
 ### Isolated simulator writes
 
 Native Chrome exercised the production application, authentication and command broker with a synthetic serial controller. Setting normal charge current to 190 A produced a verified revision 3 readback and cleared the red draft. For a second Set of 180 A, the simulator deliberately returned 179 A. The broker reported an uncertain outcome and paused writes. The editor retained 180 A as a red **Unverified edit** beside **Device: 179 A**. An explicit **Read device** preserved the draft and the write pause.
+
+## Dashboard readability and protection chart
+
+Revision `5ed77d6` passed 266 macOS host tests (nine Windows-only skips) and all 86 frontend tests. The deployed static assets matched the committed files. The dashboard service and serial connection stayed active throughout deployment.
+
+Native Chrome confirmed the **LOUP ENERGY** brand and **Battery Management System** subtitle at login and on the Dashboard. Dashboard and Settings fit the dark desktop viewport and the 320 px light viewport. Light desktop Settings and the 1280 px dark Dashboard also fit. Boxed device readings were legible. The solid charge curve, dashed discharge curve, dotted charge taper, hatched discharge taper and plain normal band were distinguishable in both themes. Hovering over Settings changed its background without underlining it.
+
+On the live V1 controller, editing charge taper from 199 A to 190 A marked the draft red. **Read device** preserved the draft alongside the 199 A device reading. **Review changes** worked while operation was enabled, **Set on device** stayed disabled, and **Discard edits** restored 199 A. The console recorded zero messages. The browser was restored to the desktop Dashboard in dark mode with DevTools closed.
+
+All 12 read-only acceptance checks passed across 25 snapshots in 22.22 seconds. The same controller retained every protection setting at revision 6. Operating permission stayed enabled with 200 A charge and 250 A discharge limits. All 16 cells and the selected shunt stayed fresh, and the CAN error count was unchanged. The checks issued no controller writes.
