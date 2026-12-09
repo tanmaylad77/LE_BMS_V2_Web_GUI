@@ -225,3 +225,11 @@ Enable requires a fresh inhibited readback and a matching source report with hea
 Disable remains available with stale readings, a failed batch or a pre-existing write pause, subject to the same operator, verified connection and negotiated transaction checks. A successful disable preserves an existing pause. A timeout pauses writes without retry. Operation permission is volatile. Only a matching boot, transaction ID, key, value and RAM acknowledgement confirms the write. Use the subsequent permission and limit readings for the current state.
 
 In Debug, **CAN transmit** summarizes the local controller’s last batch. **CAN diagnostics** exposes its initialization, zero-limit batch eligibility, registers and error count. Verify received limits and charger/inverter response on the Cerbo during physical handover.
+
+### Validation on 9 December 2026
+
+For GUI commit `c454051`, the Mac suite passed 220 tests with nine Windows-only skips. All 68 frontend behavior tests passed. The Windows suite passed 225 tests with four POSIX-only skips.
+
+With Central firmware `e7cd3fe`, the live Windows service negotiated `txn_oper` and `can2_diag`. The controller confirmed Disable with `ram=verified,rtc=na,nvs=na,value=0`. The broker preserved the existing write pause through Disable and cleared it after all eight recovery reads and explicit operator acknowledgement. Charge and discharge limits stayed at 0 A. The provisional 80.01% runtime SoC estimate resumed after the firmware reset.
+
+Central reported successful local CAN transmission and observed receive traffic while the operator reported the Cerbo disconnected. `SOUR.can2` agreed with the batch diagnostic. The receiver’s identity and its interpretation of the limits still require readback at the Cerbo. Operation remained inhibited throughout this check.
