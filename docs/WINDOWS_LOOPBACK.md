@@ -70,3 +70,21 @@ before and after reconnect. A stable boot ID and continuing telemetry establish
 continuity across that reconnect. A new boot ID or `OK+BOOT` pauses writes and
 requires operator review. The driver may briefly change control lines during
 open independently of the requested settings. [pySerial open semantics](https://pyserial.readthedocs.io/en/latest/pyserial_api.html#serial.Serial.open)
+
+## Validation on 9 December 2026
+
+An isolated Windows hardware check at revision `2b8712b` verified an experimental
+V1 Central by nonce handshake. After the operator reviewed six confirmed state
+reads and acknowledged the write pause, the dashboard disconnected and
+reconnected. The controller returned the same boot ID, telemetry resumed and
+writes remained unpaused. The test issued no controller settings writes.
+
+All 16 cell voltages were fresh. Central reported 1,884 Ah pack capacity and
+zero charge and discharge current limits. The dashboard identified 10°C as the
+configured Victron temperature. The Cerbo was disconnected during the test.
+Authenticated HTTP and WebSocket checks passed, including rejection of anonymous
+state access, a request that failed CSRF validation and an unsupported V1
+command. Visual browser inspection was unavailable.
+
+The host suite passed 203 tests on Windows with 4 POSIX-specific skips, and
+198 tests on macOS with 9 Windows-specific skips.
