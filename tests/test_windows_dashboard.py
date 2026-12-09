@@ -59,6 +59,17 @@ def test_ready_backend_is_reused_and_wrong_service_refused(monkeypatch):
     assert not run.called
 
 
+def test_timeout_is_not_evidence_to_start_a_second_backend(monkeypatch):
+    opener = Mock()
+    opener.open.side_effect = dashboard.URLError(TimeoutError('timeout'))
+    monkeypatch.setattr(dashboard, 'build_opener', Mock(return_value=opener))
+    run = Mock()
+    monkeypatch.setattr(dashboard.subprocess, 'run', run)
+    with pytest.raises(dashboard.URLError):
+        dashboard.ensure_dashboard(8000, 'demo')
+    assert not run.called
+
+
 def test_closed_port_starts_registered_task_once(monkeypatch):
     monkeypatch.setattr(dashboard, 'dashboard_ready', Mock(side_effect=[False, False, True]))
     run = Mock()

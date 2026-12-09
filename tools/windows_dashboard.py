@@ -33,14 +33,16 @@ def origin(port):
 
 def dashboard_ready(url):
     """Distinguish absent listener from a wrong application on this port."""
+    # Winsock can take more than two seconds to return WSAECONNREFUSED.
+    # A real timeout is ambiguous and must not trigger another server start.
     opener = build_opener(ProxyHandler({}), NoRedirect())
     try:
-        with opener.open(Request(url + 'static/manifest.json'), timeout=2) as res:
+        with opener.open(Request(url + 'static/manifest.json'), timeout=5) as res:
             manifest = json.loads(res.read(32768))
         if (manifest.get('name'), manifest.get('id'), manifest.get('display')) != ('Loup Energy', '/', 'standalone'):
             raise ValueError('Unexpected dashboard manifest.')
         try:
-            with opener.open(url + 'api/state', timeout=2):
+            with opener.open(url + 'api/state', timeout=5):
                 raise ValueError('Dashboard state is accessible without login.')
         except HTTPError as error:
             if error.code != 401:
@@ -62,7 +64,8 @@ def ensure_dashboard(port, task):
         # The registered task enforces IgnoreNew and owns the sole server process.
         subprocess.run(['schtasks.exe', '/Run', '/TN', task], check=True,
                        capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-        for _ in range(30):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
             time.sleep(.5)
             if dashboard_ready(url):
                 break
