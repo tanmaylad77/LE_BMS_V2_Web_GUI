@@ -63,3 +63,13 @@ Native Chrome inspection used the deployed Windows dashboard in dark mode over a
 The browser console showed no JavaScript errors during inspection. The browser was returned to desktop mode with DevTools closed and Dashboard visible. The visual checks issued no controller writes, saves, disconnects or firmware actions.
 
 After the initial dashboard-only restart, all 14 read-only acceptance checks passed across 49 authenticated WebSocket snapshots in 35.6 seconds. Controller and boot identity were preserved. All 16 cells and Shunt 4 stayed fresh, operating permission was enabled, and charge/discharge limits held at 200/250 A. The controller retained settings revision 2, reported zero CAN errors and advertised the configured 10 °C Victron temperature. Anonymous state access returned HTTP 401.
+
+## Settings panels and Debug action history
+
+Revision `fd5309e` passed 260 macOS tests (nine Windows-only skips), 265 Windows tests (four POSIX-only skips), all 81 frontend tests and all 12 structural checks. After a dashboard-only restart, the served HTML, JavaScript and CSS matched the committed hashes. Anonymous state access was denied.
+
+All 14 read-only deployment checks passed across 49 authenticated WebSocket snapshots in 35.35 seconds. The controller kept its boot identity, protection revision 2 and saved limits. All 16 cells and the selected shunt stayed fresh. Operating permission stayed enabled with 200 A charge and 250 A discharge limits. The CAN error count stayed at zero. Temperature showed the configured 10 °C value.
+
+Native Chrome showed Settings at 2560 px in light and dark themes, and Dashboard and Debug at desktop width in dark mode. Settings also passed inspection at 1280 px and 320 px. At 320 px the cell configuration and SoC panels stacked, and Debug history wrapped. Confirmed browser reads of capacity and SoC displayed “Got capacity” and “Got SoC” in Settings and in the corresponding Debug history rows. Dashboard and Temperature remained free of action history. The console recorded zero messages. The browser was restored to the desktop Dashboard in dark mode with DevTools closed.
+
+This pass used the deployed V1 controller without settings writes or firmware flashing. Physical V2 and Cerbo-side checks were outside its scope.
