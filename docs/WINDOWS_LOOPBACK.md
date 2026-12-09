@@ -1,5 +1,9 @@
 # Windows loopback dashboard
 
+For the standalone desktop app and automatic logon task, follow the
+[Windows app installer](WINDOWS_APP.md). The commands below run a foreground
+server for manual installations. Use one startup method per state directory.
+
 Run the commands below from the GUI checkout in PowerShell, using the same
 Windows user for account management and the dashboard. A normal user with
 access to the selected COM port is sufficient. Python 3.13 x64 is the target

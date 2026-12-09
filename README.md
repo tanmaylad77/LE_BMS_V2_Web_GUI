@@ -10,6 +10,8 @@ The Dashboard shunt plot uses a fixed −300 to +300 A scale. Each fresh stream 
 
 ## Setup
 
+On Windows, install the **Loup Energy** desktop app and its per-user dashboard task with the [Windows app installer](docs/WINDOWS_APP.md).
+
 Use Python **3.10 or newer** (validated here with Python 3.12). macOS's system
 Python 3.9 cannot import the serial transport's type aliases.
 

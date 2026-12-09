@@ -4,6 +4,7 @@
 - [Loup Energy dashboard, live V1 shunt and browser validation](DASHBOARD_VALIDATION_2026-12-09.md)
 - [9 December 2026 V1/V2 profiles, settings and host validation](V1_GUI_2026-12-09.md)
 - [Node-RED / Home Assistant read-only bridge](NODE_RED_INTEGRATION.md)
+- [Install or update the Loup Energy Windows desktop app](WINDOWS_APP.md)
 - [Windows loopback setup and acceptance checks](WINDOWS_LOOPBACK.md)
 - [README and local setup](../README.md)
 - [11 October 2026 stable discovery and correlated writes](DISCOVERY_TRANSACTIONS_2026-10-11.md)
