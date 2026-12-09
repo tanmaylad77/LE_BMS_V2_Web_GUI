@@ -56,7 +56,7 @@ def test_transport_resolves_identity_before_each_open_and_blocks_ambiguity(monke
         transport.port = '/fake/a'
         transport.resolve_port = lambda: identity.resolve(current)
         native = Mock(return_value=Mock(is_open=True))
-        monkeypatch.setattr('bms_gui_backend.serial_transport.serial.Serial', native)
+        monkeypatch.setattr('bms_gui_backend.serial_transport._open_native', native)
         await transport._open_serial()
         assert native.call_args.args[0] == '/fake/a'
         await transport._close_serial()
@@ -104,3 +104,27 @@ def test_windows_composite_physical_serial_and_generated_instance(monkeypatch):
     assert ports[1].serial_number is None
     with pytest.raises(ValueError, match='unique serial'):
         select_identity('COM4', ports)
+
+
+@pytest.mark.parametrize(('platform', 'expected'), [('win32', False), ('darwin', True)])
+def test_native_open_applies_control_lines_before_every_open(monkeypatch, platform, expected):
+    from bms_gui_backend import serial_transport
+    from serial.serialutil import SerialBase
+
+    opened = []
+
+    class FakeSerial(SerialBase):
+        def open(self):
+            opened.append((self.port, self.dtr, self.rts, self.baudrate, self.timeout, self.write_timeout))
+            self.is_open = True
+
+        def close(self):
+            self.is_open = False
+
+    monkeypatch.setattr(serial_transport.sys, 'platform', platform)
+    monkeypatch.setattr(serial_transport.serial, 'Serial', FakeSerial)
+    for port_name in ('COM3', 'COM9'):
+        device = serial_transport._open_native(port_name, 115200)
+        assert device.is_open
+        device.close()
+    assert opened == [(name, expected, expected, 115200, .2, .5) for name in ('COM3', 'COM9')]

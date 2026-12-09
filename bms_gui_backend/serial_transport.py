@@ -55,6 +55,18 @@ def list_serial_ports() -> list[SerialPortInfo]:
     return ports
 
 
+def _open_native(port: str, baudrate: int) -> serial.Serial:
+    device = serial.Serial(port=None, baudrate=baudrate, timeout=0.2, write_timeout=0.5)
+    if sys.platform == 'win32':
+        # Configure the closed object: setting these after open would assert the
+        # default modem lines first. Central needs neither line for flow control.
+        device.dtr = False
+        device.rts = False
+    device.port = port
+    device.open()
+    return device
+
+
 class SerialTransport:
     def __init__(
         self,
@@ -178,9 +190,7 @@ class SerialTransport:
                 self.port = await asyncio.to_thread(self.resolve_port)
             if self._stop_event.is_set():
                 return
-            pending = asyncio.create_task(asyncio.to_thread(
-                serial.Serial, self.port, self.baudrate, timeout=0.2, write_timeout=0.5,
-            ))
+            pending = asyncio.create_task(asyncio.to_thread(_open_native, self.port, self.baudrate))
             cancelled = await _retain_native(pending)
             # Retain the resulting handle for disconnect cleanup before re-raising.
             # A cancelled to_thread await must never lose an opened native handle.

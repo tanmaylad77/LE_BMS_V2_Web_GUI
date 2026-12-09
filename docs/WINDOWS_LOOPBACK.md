@@ -63,3 +63,10 @@ The page should return 200 and unauthenticated state should return 401. Log in
 and scan. After selecting the intended COM candidate, check the verified model
 and telemetry. If verification fails, use the connection status for diagnosis.
 On experimental V1, commissioning may still be pending and current unavailable.
+
+On Windows the dashboard requests inactive DTR and RTS before opening the port.
+For a reconnect check, compare the boot IDs from the verified `OK+IDEN` replies
+before and after reconnect. A stable boot ID and continuing telemetry establish
+continuity across that reconnect. A new boot ID or `OK+BOOT` pauses writes and
+requires operator review. The driver may briefly change control lines during
+open independently of the requested settings. [pySerial open semantics](https://pyserial.readthedocs.io/en/latest/pyserial_api.html#serial.Serial.open)

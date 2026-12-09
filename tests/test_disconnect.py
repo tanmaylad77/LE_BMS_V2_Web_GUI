@@ -162,17 +162,20 @@ def test_disconnect_survives_request_cancellation(tmp_path):
 def test_disconnect_during_delayed_native_open_closes_handle_without_connected_callback(tmp_path, monkeypatch):
     entered, release = threading.Event(), threading.Event()
     class Port:
-        is_open = True
+        is_open = False
         closes = 0
+        def open(self):
+            entered.set()
+            assert release.wait(5)
+            self.is_open = True
         def close(self):
             self.closes += 1
             self.is_open = False
     port = Port()
-    def delayed_open(*args, **kwargs):
-        entered.set()
-        assert release.wait(5)
+    def closed_serial(*args, **kwargs):
+        assert kwargs['port'] is None
         return port
-    monkeypatch.setattr('bms_gui_backend.serial_transport.serial.Serial', delayed_open)
+    monkeypatch.setattr('bms_gui_backend.serial_transport.serial.Serial', closed_serial)
     async def scenario():
         async with backend(tmp_path) as (app, client):
             hub = app.state.hub
