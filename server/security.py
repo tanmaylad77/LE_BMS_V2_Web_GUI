@@ -19,6 +19,12 @@ COOKIE = "le_bms_session"
 ITERATIONS = 600_000
 
 
+def _reserved_windows_name(name):
+    if hasattr(os.path, "isreserved"):  # Python 3.13+
+        return os.path.isreserved(name)
+    return Path(name).is_reserved()
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path
@@ -38,9 +44,20 @@ class Settings:
             raise ValueError("Local mode requires a loopback HTTP URL.")
         if not (60 <= self.idle_seconds <= self.absolute_seconds <= 86400) or not (0 < self.command_seconds <= 15):
             raise ValueError("Invalid timeout configuration.")
-        path = self.data_dir.expanduser().resolve()
+        requested = self.data_dir.expanduser()
+        if os.name == "nt":
+            # Keep the original components for reparse checks before any file is opened.
+            bad_component = any(
+                ":" in part or part.endswith((" ", ".")) or _reserved_windows_name(part)
+                for part in requested.parts[1:]
+            )
+            if not requested.is_absolute() or requested.drive.startswith("\\") or ".." in requested.parts or bad_component:
+                raise ValueError("Use an absolute local Windows state directory.")
+        resolved = requested.resolve()
+        path = requested if os.name == "nt" else resolved
         repo = Path(__file__).resolve().parents[1]
-        if path == Path.home().resolve() or path == Path("/") or path.is_relative_to(repo) or any("onedrive" in part.lower() or part.lower() == "cloudstorage" for part in path.parts):
+        if (resolved == Path.home().resolve() or resolved == Path(resolved.anchor) or resolved.is_relative_to(repo)
+                or any("onedrive" in part.lower() or part.lower() == "cloudstorage" for part in resolved.parts)):
             raise ValueError("State must use a dedicated directory outside the repository and cloud storage.")
         object.__setattr__(self, "data_dir", path)
 
@@ -49,7 +66,11 @@ class Settings:
         mode = os.environ.get("LE_BMS_MODE", "local")
         if mode == "lan" and not os.environ.get("LE_BMS_PUBLIC_URL"):
             raise ValueError("Set LE_BMS_PUBLIC_URL before enabling LAN mode.")
-        return cls(Path(os.environ.get("LE_BMS_DATA_DIR", str(Path.home() / ".local/state/le-bms-web"))),
+        directory = os.environ.get("LE_BMS_DATA_DIR")
+        if directory is None:
+            directory = (Path(os.environ["LOCALAPPDATA"]) / "le-bms-web" if os.name == "nt"
+                         else Path.home() / ".local/state/le-bms-web")
+        return cls(Path(directory),
                    os.environ.get("LE_BMS_PUBLIC_URL", "http://127.0.0.1:8000"), mode)
 
     @property
@@ -92,18 +113,22 @@ class AuthStore:
 
     def initialize(self):
         directory = self.settings.data_dir
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if directory.stat().st_uid != os.getuid():
-            raise ValueError("State directory must be owned by this service user.")
-        directory.chmod(0o700)
-        if self.path.is_symlink():
-            raise ValueError("Database cannot be a symlink.")
-        descriptor = os.open(self.path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        if os.fstat(descriptor).st_uid != os.getuid():
+        if os.name == "nt":
+            from .windows_state import prepare
+            prepare(directory, self.path)
+        else:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if directory.stat().st_uid != os.getuid():
+                raise ValueError("State directory must be owned by this service user.")
+            directory.chmod(0o700)
+            if self.path.is_symlink():
+                raise ValueError("Database cannot be a symlink.")
+            descriptor = os.open(self.path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            if os.fstat(descriptor).st_uid != os.getuid():
+                os.close(descriptor)
+                raise ValueError("Database must be owned by this service user.")
             os.close(descriptor)
-            raise ValueError("Database must be owned by this service user.")
-        os.close(descriptor)
-        self.path.chmod(0o600)
+            self.path.chmod(0o600)
         with self.db() as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, password TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL);

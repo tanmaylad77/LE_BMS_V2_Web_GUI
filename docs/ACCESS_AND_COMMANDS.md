@@ -1,6 +1,6 @@
 # Access and command handling
 
-The backend runs as one process on Linux or macOS. One broker owns all browser
+The backend runs as one process on Linux, macOS or Windows. One broker owns all browser
 and service serial commands, with a bounded 32-operation queue. A filesystem lock
 rejects another worker using the same state directory. Deploy exactly one worker
 and one service instance for a physical serial device; different state directories
@@ -19,10 +19,10 @@ See [the implementation and host validation record](DISCOVERY_TRANSACTIONS_2026-
 
 ## Local accounts
 
-The default private state directory is `~/.local/state/le-bms-web`, outside this
-checkout and OneDrive. Override with `LE_BMS_DATA_DIR` consistently for the CLI and
-service. Repository and cloud-storage destinations are rejected. Directory mode
-is 0700; SQLite mode is 0600. It holds accounts, hashed session tokens, CSRF nonces,
+The default private state directory is `~/.local/state/le-bms-web` on POSIX or
+`%LOCALAPPDATA%\le-bms-web` on Windows, outside this checkout and OneDrive. Override with `LE_BMS_DATA_DIR` consistently for the CLI and
+service. Repository and cloud-storage destinations are rejected. On POSIX the directory mode is 0700 and SQLite mode is 0600.
+Windows uses a protected ACL as described in the [loopback guide](WINDOWS_LOOPBACK.md). It holds accounts, hashed session tokens, CSRF nonces,
 login attempts, bounded audit records and persistent write quarantine. Back it up
 privately as service-user data; do not put it in project storage.
 

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import serial
 import serial.tools.list_ports
 
+from .discovery import CENTRAL_USB_IDS
 from .profiles import CENTRAL_V2_PROFILE
 
 LineCallback = Callable[[str], Awaitable[None]]
@@ -40,11 +42,17 @@ class SerialPortInfo:
 
 
 def list_serial_ports() -> list[SerialPortInfo]:
-    return [
-        SerialPortInfo(device=port.device, description=port.description, hwid=port.hwid,
-                       vid=port.vid, pid=port.pid, serial_number=port.serial_number, location=port.location)
-        for port in serial.tools.list_ports.comports()
-    ]
+    ports = []
+    for port in serial.tools.list_ports.comports():
+        serial_number = port.serial_number
+        if (sys.platform == 'win32' and (port.vid, port.pid) in CENTRAL_USB_IDS
+                and serial_number and '&' in serial_number):
+            # A composite interface may fall back to a Windows-generated instance ID.
+            # It identifies a USB location and cannot be pinned as a physical device.
+            serial_number = None
+        ports.append(SerialPortInfo(port.device, port.description, port.hwid, port.vid,
+                                    port.pid, serial_number, port.location))
+    return ports
 
 
 class SerialTransport:

@@ -21,8 +21,9 @@ source .venv-web/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-The secured single-process backend currently supports Linux/Pi and macOS
-(POSIX file locking). Native Windows startup needs a platform lock implementation.
+The secured backend uses a single process on Linux/Pi, macOS and Windows.
+For native Windows setup, private ACLs and COM discovery, follow the
+[Windows loopback guide](docs/WINDOWS_LOOPBACK.md).
 A different installed Python version >=3.10 can be substituted. `setup_macos.sh` is a legacy ZIP installer; the checkout
 setup above avoids its old archive and umbrella-directory assumptions.
 
@@ -41,7 +42,7 @@ http://127.0.0.1:8000
 
 Log in with the locally created account. Passwords are prompted by the CLI;
 private accounts/sessions/audit live outside this checkout in
-`~/.local/state/le-bms-web`. Viewer access is read-only. Operators and Admins may
+`~/.local/state/le-bms-web` on POSIX or `%LOCALAPPDATA%\le-bms-web` on Windows. Viewer access is read-only. Operators and Admins may
 change the serial connection and issue allowlisted commands. See
 [account recovery and TLS LAN deployment](docs/ACCESS_AND_COMMANDS.md).
 

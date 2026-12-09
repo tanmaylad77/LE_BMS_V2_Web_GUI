@@ -3,3 +3,4 @@ uvicorn[standard]>=0.30
 pyserial>=3.5
 pydantic>=2
 
+pywin32>=308; sys_platform == "win32"

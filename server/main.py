@@ -2,7 +2,6 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-import fcntl
 import hmac
 import json
 import secrets
@@ -21,6 +20,7 @@ from bms_gui_backend.profiles import CENTRAL_V2_PROFILE, negotiated_profile
 from bms_gui_backend.serial_transport import SerialTransport, list_serial_ports
 from bms_gui_backend.state import BmsState
 from bms_gui_backend.telemetry_parser import parse_telemetry_line
+from .service_lock import service_lock
 from .security import AuthStore, COOKIE, ROLES, Settings
 
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
@@ -243,27 +243,23 @@ def create_app(settings=None):
     @asynccontextmanager
     async def lifespan(app):
         store.initialize()
-        lockfile = open(settings.data_dir / 'service.lock', 'a')
-        try:
-            fcntl.flock(lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            lockfile.close()
-            raise RuntimeError('One service process/worker only: serial broker is already owned.')
-        hub.broker.start()
-        await hub.resume_selected()
-        poll = asyncio.create_task(hub.poll())
-        try:
-            yield
-        finally:
-            poll.cancel()
-            hub.cancel_handshake()
-            await hub.broker.stop()
-            if hub.handshake_task:
-                await asyncio.gather(hub.handshake_task, return_exceptions=True)
-            if hub.disconnect_task:
-                await hub.disconnect_task
-            await hub.transport.disconnect()
-            lockfile.close()
+        with service_lock(settings.data_dir):
+            hub.broker.start()
+            poll = None
+            try:
+                await hub.resume_selected()
+                poll = asyncio.create_task(hub.poll())
+                yield
+            finally:
+                if poll:
+                    poll.cancel()
+                hub.cancel_handshake()
+                await hub.broker.stop()
+                if hub.handshake_task:
+                    await asyncio.gather(hub.handshake_task, return_exceptions=True)
+                if hub.disconnect_task:
+                    await hub.disconnect_task
+                await hub.transport.disconnect()
 
     app = FastAPI(title='LE BMS', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.hub, app.state.store, app.state.settings = hub, store, settings

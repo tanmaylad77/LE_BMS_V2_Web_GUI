@@ -91,3 +91,16 @@ def test_partial_usb_enumeration_retains_detections_and_marks_absence_unknown():
     def partial():raise InventoryError('unreadable entry', {'AD3-TEST-001'})
     result=bench_status([],partial, expected=EXPECTED)
     assert [row['status'] for row in result['devices']]==['unknown','detected','unknown']
+
+
+def test_windows_composite_physical_serial_and_generated_instance(monkeypatch):
+    from bms_gui_backend import serial_transport
+    parent = port('COM3', '00:11:22:AA:BB:CC')
+    generated = port('COM4', '6&ABC123&0&0000')
+    monkeypatch.setattr(serial_transport.sys, 'platform', 'win32')
+    monkeypatch.setattr(serial_transport.serial.tools.list_ports, 'comports', lambda: [parent, generated])
+    ports = serial_transport.list_serial_ports()
+    assert select_identity('COM3', ports).serial_number == parent.serial_number
+    assert ports[1].serial_number is None
+    with pytest.raises(ValueError, match='unique serial'):
+        select_identity('COM4', ports)
