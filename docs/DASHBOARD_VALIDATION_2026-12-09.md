@@ -73,3 +73,19 @@ All 14 read-only deployment checks passed across 49 authenticated WebSocket snap
 Native Chrome showed Settings at 2560 px in light and dark themes, and Dashboard and Debug at desktop width in dark mode. Settings also passed inspection at 1280 px and 320 px. At 320 px the cell configuration and SoC panels stacked, and Debug history wrapped. Confirmed browser reads of capacity and SoC displayed “Got capacity” and “Got SoC” in Settings and in the corresponding Debug history rows. Dashboard and Temperature remained free of action history. The console recorded zero messages. The browser was restored to the desktop Dashboard in dark mode with DevTools closed.
 
 This pass used the deployed V1 controller without settings writes or firmware flashing. Physical V2 and Cerbo-side checks were outside its scope.
+
+## Protection editor readback and review
+
+GUI revision `904c432` passed 266 macOS host tests (nine Windows-only skips), 86 frontend tests, 271 Windows tests (four POSIX-only skips) and all 16 structural checks. The deployed HTML, JavaScript and CSS matched the committed assets.
+
+### Live V1 controller
+
+In native Chrome, editing normal charge current from 200 A to 190 A marked the input red and **Unsent**, with **Device: 200 A** alongside it. **Read device** preserved the draft. **Review changes** displayed **200 → 190 A**. With operation enabled, **Set on device** remained disabled and displayed “Disable operation before setting limits.” **Discard edits** restored 200 A. Reading capacity displayed “Last action: Got capacity” with the original submission time of 20:46:45 on 9 December.
+
+Settings labels, readbacks, review controls and the chart fit at desktop width and 320 px. The Dashboard showed the **Battery management** header and no action history. The browser console recorded zero messages. The browser was restored to the desktop Dashboard in dark mode.
+
+All 14 read-only acceptance checks passed across 50 snapshots in 36.72 seconds. All 16 cells and the selected shunt stayed fresh. The controller retained its boot identity, protection revision 2 and 200 A charge / 250 A discharge limits. The CAN error count stayed at zero. This pass issued no physical Set, Disable or Enable commands and involved no controller reset or firmware flash. Central and protocol revisions were unchanged.
+
+### Isolated simulator writes
+
+Native Chrome exercised the production application, authentication and command broker with a synthetic serial controller. Setting normal charge current to 190 A produced a verified revision 3 readback and cleared the red draft. For a second Set of 180 A, the simulator deliberately returned 179 A. The broker reported an uncertain outcome and paused writes. The editor retained 180 A as a red **Unverified edit** beside **Device: 179 A**. An explicit **Read device** preserved the draft and the write pause.
