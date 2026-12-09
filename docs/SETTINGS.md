@@ -9,7 +9,7 @@ Open **Settings** on a verified controller to view its protection limits. The fi
 | Low and high temperature recovery, separately for charge and discharge | External monitoring | Editable |
 | Critical voltage, current and applicable temperature cutoffs | Read-only | Read-only |
 
-These fields correspond to the original desktop parameter editor. The GUI reads the controller before populating values. Older verified firmware supports individual parameter reads through **Read settings**, with editing unavailable. Editable protection settings require `txn_prms` and the matching `prms_v1` or `prms_v2` schema. Viewers can inspect the shared cached readings. [Original desktop parameters](https://github.com/tanmaylad77/CentralUnit_ConfigTool/blob/eeeb45b33e004f523fffb8f5bb2a61fcbe6f0be9/bms_stateclass.py)
+These fields correspond to the original desktop parameter editor. The GUI reads the controller before populating values. Older verified firmware supports individual parameter reads through **Read device**, with editing unavailable. Editable protection settings require `txn_prms` and the matching `prms_v1` or `prms_v2` schema. Viewers can inspect the shared cached readings. [Original desktop parameters](https://github.com/tanmaylad77/CentralUnit_ConfigTool/blob/eeeb45b33e004f523fffb8f5bb2a61fcbe6f0be9/bms_stateclass.py)
 
 Keep interface copy concise and operator-facing. Label controls and report outcomes directly. Explain actionable errors and immediate consequences of an action in the interface. Keep tutorials, policy background and engineering notes in the guide.
 
@@ -19,14 +19,18 @@ The plot beside **Protection limits** updates as you edit. It shows permitted-di
 
 Invalid or incomplete proposals clear the curves. Editing the preview sends no command. A source comparison against Central’s compiled voltage policy covered 23,436 direction/voltage comparisons across 18 parameter sets, including adjacent thresholds and zero taper current.
 
-## Review and save
+## Read, review and set protection limits
 
-1. Edit the desired fields and select **Review changes**. The service reads the controller again. The review lists each changed value in engineering units.
-2. On a controller with operating permission, use **Disable operation** separately and check the charge and discharge limits are zero. Saving requires a verified operator or admin session, a fresh complete settings read, current zero-limit observations and, where applicable, inhibited permission.
-3. Select **Save changes**. The service sends the complete proposal with its expected revision in a single correlated transaction. It checks the acknowledgement’s boot, transaction ID, new revision, and RAM/NVS scopes, then reads back and compares every setting. A stale revision requires another review. An unknown or inconsistent result pauses writes for reconciliation with PRMS and SOUR.
-4. Review the saved values. **Enable operation** remains a separate deliberate action on supported controllers.
+1. **Read device** refreshes the device values beneath the inputs. Check the readback time and its **Current**, **Stale** or **Unavailable** status. The device value is what the controller reports from RAM. A storage fault is shown separately.
+2. Edit the desired values. A red field and **Unsent** or **Invalid edit** label identify a draft. Reads and telemetry refreshes preserve the draft. **Discard edits** copies the displayed device values back into the inputs.
+3. Select **Review changes** to read the device again and compare each current value with its proposed replacement. Review works while operation is enabled and sends only reads. Editing a field or receiving a different settings revision requires another review.
+4. To apply the reviewed values, use **Disable operation** on controllers that support it. Wait for fresh inhibited permission and both zero current limits observed after the controller acknowledges Disable. Select **Set on device**. Enabling operation afterward is a separate operator action.
 
-In the web editor, telemetry refreshes preserve dirty fields and replace untouched fields with the latest readings. A changed baseline invalidates the reviewed proposal. Changing controller, reconnecting or ending the session clears the draft. The UI normally saves changed values. If the controller reports a protection storage fault, the operator can review and resave the displayed valid set to repair its record. The authenticated command API also accepts a validated full set with unchanged values, which advances the revision after a successful write.
+The broker binds Set to the reviewed controller connection and expected settings revision. It checks operator access and safety conditions before handing off the write. Confirmation requires the correlated acknowledgement with verified RAM and NVS scopes, then a separate full matching settings readback at the new revision. A storage fault can be repaired by reviewing and setting the displayed valid values. A failed or uncertain write leaves the draft visible. An uncertain write also pauses further writes for recovery in Debug.
+
+**Last action** uses the broker submission time in the browser’s local time zone. A confirmed Set identifies its verified revision. If a later read fails or another operator changes the settings, the device readback and status show that separately. Changing controller, reconnecting or logging out clears the draft and feedback. The shared header uses **Battery management** for both controller families. Debug shows the verified model and firmware.
+
+For authenticated command API clients, submit the opaque `command_control.protection_context` from the snapshot used to review the proposal as the `protection_context` field beside `command` when posting `SET+PRMS`. A missing or outdated context returns HTTP 409. Start a new review on the current controller. A confirmed response includes `operation.verified_settings` from the checked device readback. A deliberately submitted full set with unchanged values advances the revision after successful verification.
 
 The V1 operating build and V2 with a stored protection record start inhibited on reboot. V2 with no record retains its earlier boot behavior. Protection-limit writes leave shunt direction and estimated SoC intact. Changing pack geometry or shunt direction can invalidate the SoC estimate. If the controller reports it as untrusted, use **Anchor SoC** with a known starting value on profiles that support anchoring. The protection editor covers the desktop protection parameters. Operating mode selection, contactor control and balancing configuration are outside this editor. [Central protection settings contract](../../LE_BMS_A_V2_Central/docs/PROTECTION_SETTINGS.md)
 

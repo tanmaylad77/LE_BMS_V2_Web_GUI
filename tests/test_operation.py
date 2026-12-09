@@ -94,7 +94,11 @@ def test_oper_handoff_ignores_plain_values_and_preserves_existing_pause(tmp_path
         broker = hub.broker
         hub.store.metadata('write-quarantine', str(int(paused)))
         broker.start()
+        for key in ("CCLA", "DCLA"):
+            hub.state.apply(parse_telemetry_line("OK+" + key + "=0"))
         async def write(data):
+            assert not {"CCLA", "DCLA"} & hub.state.telemetry.keys()
+            assert not {"CCLA", "DCLA"} & hub.state.updated_at.keys()
             txn = broker.current['_transaction']
             assert data == f"SET+TXN1={txn['boot']},{txn['id']},OPER,{action}\r\n".encode()
             broker.observe('OK+OPER=' + action)

@@ -18,6 +18,8 @@ PAYLOAD2 = PAYLOAD.replace('v1','v2') + ':-15:50:5:40'
 
 
 def prepared(hub, version='v1'):
+    hub.state.connection.controller_uid = "001122334455"
+    hub.state.connection.last_connected_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
     caps = CAPS | {'txn_prms', 'prms_'+version}
     if version == 'v2':
         caps = (caps - {'can2_diag'}) | {'txn_rtct'}
@@ -109,7 +111,7 @@ def test_write_requires_matching_revision_ack_and_separate_complete_readback(tmp
             if outcome != 'no_ack':
                 broker.observe(ack)
         hub.transport.write.side_effect = write
-        initial = broker.submit('SET+PRMS='+payload,'operator','operator-session')
+        initial = broker.submit('SET+PRMS='+payload,'operator','operator-session',broker.protection_context())
         await broker.queue.join()
         result = broker.operations[initial['id']]
         assert result['status'] == ('confirmed' if outcome in ('v1','v2') else 'rejected' if outcome=='revision_conflict' else 'uncertain')
@@ -119,13 +121,13 @@ def test_write_requires_matching_revision_ack_and_separate_complete_readback(tmp
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('issue', ['enabled','stale_limit','positive_limit','stale_prms','revision','legacy','revoked'])
+@pytest.mark.parametrize('issue', ['enabled','stale_limit','positive_limit','stale_prms','revision','legacy','revoked','controller'])
 def test_preconditions_rechecked_before_handoff(tmp_path,issue):
     async def run():
         hub = prepared(verified_hub(tmp_path))
         b = hub.broker
         b.start()
-        op = b.submit('SET+PRMS='+PAYLOAD,'operator','operator-session')
+        op = b.submit('SET+PRMS='+PAYLOAD,'operator','operator-session',b.protection_context())
         if issue == 'enabled':
             hub.state.apply(parse_telemetry_line('OK+OPER=1'))
         elif issue.startswith('stale'):
@@ -135,6 +137,8 @@ def test_preconditions_rechecked_before_handoff(tmp_path,issue):
             hub.state.apply(parse_telemetry_line('OK+DCLA=1'))
         elif issue == 'revision':
             hub.state.apply(parse_telemetry_line('OK+PRMS='+V1.replace('rev=0','rev=1')))
+        elif issue == 'controller':
+            hub.state.connection.controller_uid = '667788990011'
         elif issue == 'legacy':
             hub.protocol['caps'].remove('txn_prms')
         else:
@@ -174,12 +178,15 @@ def test_authenticated_http_full_set_noop_and_stale_revision(operator_client):
         else:
             pytest.fail('Unexpected serial write')
     hub.transport.write = write
-    result = client.post('/api/command',json={'command':cmd})
+    assert client.post('/api/command',json={'command':cmd}).status_code == 409
+    body = {'command':cmd, 'protection_context':client.get('/api/state').json()['command_control']['protection_context']}
+    result = client.post('/api/command',json=body)
     assert result.status_code == 202
     client.portal.call(hub.broker.queue.join)
     op = client.get('/api/operations/'+result.json()['operation']['id']).json()['operation']
+    assert op['verified_settings'] == parse_snapshot(V1.replace('rev=0','rev=1'))
     assert op['status'] == 'confirmed' and op['reply'].startswith('OK+PRMS=profile=v1,rev=1,')
-    assert client.post('/api/command',json={'command':cmd}).status_code == 409
+    assert client.post('/api/command',json=body).status_code == 409
     assert client.post('/api/command',json={'command':'SET+CNAM=190'}).status_code == 400
     client.post('/api/logout')
     client.headers['X-CSRF-Token'] = client.get('/api/auth').json()['csrf']
@@ -187,3 +194,45 @@ def test_authenticated_http_full_set_noop_and_stale_revision(operator_client):
     client.headers['X-CSRF-Token'] = session.json()['csrf']
     assert client.get('/api/state').json()['telemetry']['PRMS']['rev'] == 1
     assert client.post('/api/command',json={'command':cmd}).status_code == 403
+
+
+@pytest.mark.parametrize("change", ["uid", "connection", "generation", "service"])
+def test_protection_set_rejects_old_review_context_at_same_revision(tmp_path, change):
+    hub = prepared(verified_hub(tmp_path))
+    context = hub.broker.protection_context()
+    if change == "uid":
+        hub.state.connection.controller_uid = "667788990011"
+    elif change == "connection":
+        hub.state.connection.last_connected_at = datetime.now(timezone.utc).isoformat()
+    elif change == "generation":
+        hub.broker.invalidate("reconnect")
+    else:
+        hub.broker = type(hub.broker)(hub, hub.store, hub.broker.authorize)
+    with pytest.raises(RuntimeError, match="context"):
+        hub.broker.submit("SET+PRMS="+PAYLOAD, "operator", "operator-session", context)
+    assert hub.broker.queue.empty()
+    hub.transport.write.assert_not_awaited()
+
+
+def test_set_requires_both_zero_limits_after_applied_disable_ack(tmp_path):
+    async def run():
+        hub = prepared(verified_hub(tmp_path))
+        broker = hub.broker
+        broker.start()
+        async def disable(_wire):
+            for line in ('OK+CCLA=0', 'OK+DCLA=0'):
+                await hub.handle_line(line)
+            broker.observe(acknowledgement(broker.current['_transaction'], nvs='na'))
+        hub.transport.write.side_effect = disable
+        op = broker.submit('SET+OPER=0', 'operator', 'operator-session')
+        await broker.queue.join()
+        assert broker.operations[op['id']]['status'] == 'confirmed'
+        for line in ('OK+OPER=0', SOURCE):
+            await hub.handle_line(line)
+        assert broker.write_restriction('SET+PRMS='+PAYLOAD)
+        await hub.handle_line('OK+CCLA=0')
+        assert broker.write_restriction('SET+PRMS='+PAYLOAD)
+        await hub.handle_line('OK+DCLA=0')
+        assert broker.write_restriction('SET+PRMS='+PAYLOAD) is None
+        await broker.stop()
+    asyncio.run(run())

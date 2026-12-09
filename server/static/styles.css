@@ -852,6 +852,9 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 #page-settings legend { padding: 0 4px; font-weight: 600; }
 .protection-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 12px; }
 #protectionForm input[type="number"] { min-height: 46px; padding: 6px 10px; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+#protectionForm input[data-unsent] { border-color: var(--bad); color: var(--bad); }
+.device-limit { font-size: .8rem; color: var(--muted); margin-top: -6px; }
+.device-limit[data-unsent] { color: var(--bad); }
 #protectionForm, #protectionReview { display: grid; gap: 16px; }
 #protectionReview { border-top: 1px solid var(--line); padding-top: 14px; justify-items: start; }
 #protectionChanges { padding-left: 20px; }

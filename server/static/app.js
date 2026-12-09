@@ -5,7 +5,7 @@ const state = {
   logBaseline: [], loginBusy: false, logoutPending: null,
   latest: null,
   currentHold: null,
-  configBusy: false, configDraftKey: null, configEdited: new Set(),
+  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(),
   viewLog: null,
   heatmapHover: null,
   lastTempUpdatedAt: null,
@@ -93,7 +93,7 @@ function renderAgeChip(id, updatedAt) {
   el.className = `age-chip ${ageClass(updatedAt)}`;
 }
 
-async function api(path, options = {}) {
+async function api(path, options = {}, onOperation) {
   const epoch = state.sessionEpoch;
   const streamRevision = state.streamRevision;
   const response = await fetch(path, {
@@ -114,12 +114,14 @@ async function api(path, options = {}) {
   if (options.method === "POST" && data.operation) {
     let operation = data.operation;
     showOperation(operation);
+    onOperation?.(operation);
     while (operation.status === "pending") {
       await new Promise(resolve => setTimeout(resolve, 200));
       if (epoch !== state.sessionEpoch) throw new Error("Session changed; waiting stopped.");
       operation = (await api(`/api/operations/${operation.id}`)).operation;
       if (epoch !== state.sessionEpoch) throw new Error("Session changed; waiting stopped.");
       showOperation(operation);
+      onOperation?.(operation);
     }
     if (operation.status !== "confirmed") throw new Error(`${operation.status}: ${actionDescription(operation)}`);
     return { operation };
@@ -157,6 +159,23 @@ function actionDescription(operation) {
   }
 }
 
+const actionClock = new Intl.DateTimeFormat(undefined, {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+const actionDate = new Intl.DateTimeFormat(undefined, {day: "2-digit", month: "short"});
+
+function shortTimestamp(ms) {
+  return Number.isFinite(ms) ? actionClock.format(ms) + ", " + actionDate.format(ms) : "";
+}
+
+function lastAction(operation, description) {
+  const stamp = shortTimestamp(Number.isFinite(operation.created_at) ? operation.created_at * 1000 : NaN);
+  return "Last action: " + description + (stamp ? " at " + stamp : "");
+}
+
+function operationUpdate(operation) {
+  const subject = operation.command.split("=")[0];
+  return lastAction(operation, subject + " · " + operation.status);
+}
+
 function showOperation(operation) {
   state.results = state.results.filter(item => item.id !== operation.id);
   state.results.unshift(operation);
@@ -186,7 +205,7 @@ function renderProfile(snapshot) {
   const raw = features.current_source === "legacy_raw_host";
   const source = sourceStatus(snapshot);
   const fault = source?.settings_fault ?? snapshot.derived?.integration?.settings_fault;
-  $("controllerTitle").textContent = snapshot.connection?.verified === true ? raw ? "Central V1" : "Central V2" : "Battery management";
+  $("deviceModel").textContent = snapshot.connection?.verified === true ? snapshot.profile?.name || "Unavailable" : "Unavailable";
   $("currentTitle").textContent = "Shunt currents";
   $("currentStreamLabel").hidden = raw;
   const telemetry = snapshot.telemetry || {};
@@ -1209,7 +1228,7 @@ async function requestRtc(kind) {
       if (result === null) break;
       if (result?.operation) {
         control.pending = null;
-        control.message = actionDescription(result.operation);
+        control.message = lastAction(result.operation, actionDescription(result.operation));
       }
     }
     if (state.latest?.command_control) control.pending = null;
@@ -1320,7 +1339,7 @@ async function sendBNodeAction(action) {
     if (epoch !== capture.epoch) return;
     if (result?.operation) {
       capture.actionPending = null;
-      $("captureMessage").textContent = actionDescription(result.operation);
+      $("captureMessage").textContent = lastAction(result.operation, actionDescription(result.operation));
     }
     if (!state.latest?.command_control?.server_polling) requestBNodeRefresh();
   } catch (error) {
@@ -1509,8 +1528,16 @@ function displayLimit(key, value) {
 }
 
 function clearProtection() {
-  state.protection = {identity: null, edited: new Set(), review: null, busy: false, message: ""};
-  for (const key of Object.keys(limitFields)) $("limit" + key.toUpperCase()).value = "";
+  state.protection = {identity: null, edited: new Set(), review: null, busy: false, message: "", editVersion: 0, unresolved: new Set()};
+  for (const key of Object.keys(limitFields)) {
+    const input = $("limit" + key.toUpperCase());
+    input.value = "";
+    input.disabled = true;
+    input.removeAttribute("aria-invalid");
+    input.removeAttribute("data-unsent");
+    $("device" + key.toUpperCase()).textContent = "";
+  }
+  $("protectionReceipt").textContent = $("protectionResult").textContent = "";
   for (const id of ["voltageCutoffs","chargeCutoff","dischargeCutoff","chargeTempCutoffs","dischargeTempCutoffs","chargeZone","dischargeZone","normalZone","limitChartStatus"]) $(id).textContent = "";
   $("curveZones").hidden = true;
   $("protectionPanel").hidden = true;
@@ -1526,18 +1553,22 @@ function protectionDraft(actual) {
     const text = $("limit" + key.toUpperCase()).value;
     const volts = limitFields[key][1] === "V";
     if (!(volts ? /^\d+(\.\d{1,3})?$/ : /^-?\d+$/).test(text))
-      return {error: volts ? "Enter cell voltages to at most three decimal places." : "Enter whole amperes and degrees."};
+      return {invalid: [key], error: volts ? "Enter cell voltages to at most three decimal places." : "Enter whole amperes and degrees."};
     values[key] = volts ? Math.round(Number(text) * 1000) : Number(text);
   }
   const v = values;
   if (!(actual.clcv < v.slcv && v.slcv < v.shcv && v.shcv < actual.chcv))
-    return {error: "Cell voltage thresholds must increase between the fixed cutoffs."};
-  if (!(0 <= v.csam && v.csam < v.cnam && v.cnam <= actual.cmax &&
-        0 <= v.dsam && v.dsam < v.dnam && v.dnam <= actual.dmax))
-    return {error: "Each taper limit must be below its normal limit and within the displayed current range."};
-  if (actual.profile === "v2" && !(actual.dctl < v.dstl && v.dstl < v.dsth && v.dsth < actual.dcth &&
-      actual.cctl < v.cstl && v.cstl < v.csth && v.csth < actual.ccth))
-    return {error: "Temperature thresholds must increase between the fixed cutoffs."};
+    return {invalid: ["slcv","shcv"], error: "Cell voltage thresholds must increase between the fixed cutoffs."};
+  for (const [normal, taper, max] of [["cnam","csam","cmax"], ["dnam","dsam","dmax"]]) {
+    if (!(0 <= v[taper] && v[taper] < v[normal] && v[normal] <= actual[max]))
+      return {invalid: [normal, taper], error: "Each taper limit must be below its normal limit and within the displayed current range."};
+  }
+  if (actual.profile === "v2") {
+    for (const [lo, hi, min, max] of [["dstl","dsth","dctl","dcth"], ["cstl","csth","cctl","ccth"]]) {
+      if (!(actual[min] < v[lo] && v[lo] < v[hi] && v[hi] < actual[max]))
+        return {invalid: [lo, hi], error: "Temperature thresholds must increase between the fixed cutoffs."};
+    }
+  }
   const changes = keys.filter(key => values[key] !== actual[key]);
   return {changes, values, payload: [actual.profile, actual.rev, ...keys.map(key => values[key])].join(":")};
 }
@@ -1611,13 +1642,22 @@ function protectionBaseline(actual) {
   return actual ? [actual.profile, actual.rev, actual.fault, ...protectionKeys(actual.profile).map(key => actual[key])].join(":") : null;
 }
 
+function protectionReceipt(snapshot, key) {
+  const at = Date.parse(snapshot.updated_at?.[key]);
+  const start = Date.parse(snapshot.connection?.last_connected_at);
+  const age = Date.now() - at;
+  if (!Number.isFinite(at) || age < 0 || at < start) return {label: "Unavailable", current: false};
+  const current = age < 60000;
+  return {label: (current ? "Current" : "Stale") + " · " + shortTimestamp(at), current};
+}
+
 function renderProtection(snapshot) {
   const features = controllerFeatures(snapshot);
   const legacy = features.legacy_parameter_reads || [];
   const schema = features.protection || (legacy.length ? (features.temperature_source === "b_nodes" ? "v2" : "v1") : null);
   const verified = snapshot.connection?.verified === true && snapshot.connection.connected && !snapshot.connection.disconnecting;
   const identity = JSON.stringify([state.sessionEpoch, snapshot.connection?.last_connected_at,
-    snapshot.command_control?.generation, snapshot.connection?.controller_uid, schema, verified]);
+    snapshot.command_control?.generation, snapshot.command_control?.protection_context, snapshot.connection?.controller_uid, snapshot.profile?.name, schema, !!features.protection, verified]);
   if (state.protection?.identity !== identity) {
     clearProtection();
     state.protection.identity = identity;
@@ -1628,12 +1668,15 @@ function renderProtection(snapshot) {
   const atomic = !!features.protection;
   const actual = !verified ? null : atomic ? (snapshot.telemetry?.PRMS?.profile === schema ? snapshot.telemetry.PRMS : null)
     : Object.fromEntries(legacy.filter(key => Number.isInteger(snapshot.telemetry?.[key])).map(key => [key.toLowerCase(), snapshot.telemetry[key]]));
-  for (const fieldset of document.querySelectorAll(".temperature-settings")) fieldset.hidden = schema !== "v2";
+  for (const fieldset of document.querySelectorAll(".temperature-settings")) {
+    fieldset.disabled = fieldset.hidden = schema !== "v2";
+  }
   const operator = state.auth?.authenticated && ["operator", "admin"].includes(state.auth.role);
-  const canEdit = atomic && operator && actual && !editor.busy;
-  for (const key of protectionKeys(schema)) {
+  const canEdit = atomic && operator && !!actual && !editor.busy;
+  if (!operator) editor.review = null;
+  for (const key of Object.keys(limitFields)) {
     const input = $("limit" + key.toUpperCase());
-    input.disabled = !canEdit;
+    input.disabled = !canEdit || !protectionKeys(schema).includes(key);
     if (!editor.edited.has(key)) input.value = Number.isInteger(actual?.[key]) ? displayLimit(key, actual[key]) : "";
   }
   $("voltageCutoffs").textContent = actual?.clcv != null && actual?.chcv != null ? `Fixed cutoffs · ${(actual.clcv / 1000).toFixed(3)}–${(actual.chcv / 1000).toFixed(3)} V per cell` : "";
@@ -1642,40 +1685,84 @@ function renderProtection(snapshot) {
   for (const [id, low, high] of [["chargeTempCutoffs","cctl","ccth"],["dischargeTempCutoffs","dctl","dcth"]])
     $(id).textContent = actual?.[low] != null && actual[high] != null ? `Fixed cutoffs · ${actual[low]}–${actual[high]} °C` : "";
   const draft = atomic && actual ? protectionDraft(actual) : {};
+  const receipt = protectionReceipt(snapshot, "PRMS");
+  if (editor.confirmedRevision != null && (!actual || actual.rev < editor.confirmedRevision)) {
+    receipt.current = false;
+    receipt.label = "Awaiting current readback";
+  }
+  if (editor.reviewingBaseline && actual && protectionBaseline(actual) !== editor.reviewingBaseline) editor.reviewSuperseded = true;
+  $("protectionReceipt").textContent = atomic ? "Device readback · " + (actual ? receipt.label : "Unavailable") : "Device readback";
+  for (const key of protectionKeys(schema)) {
+    const id = key.toUpperCase();
+    const input = $("limit" + id), note = $("device" + id);
+    const value = actual?.[key];
+    const invalid = editor.edited.has(key) && draft.invalid?.includes(key);
+    const entered = input.value === "" ? NaN : Number(input.value);
+    const different = editor.edited.has(key) && (!Number.isInteger(value) || entered !== Number(displayLimit(key, value)));
+    const unresolved = editor.unresolved.has(key);
+    const confirmedDraft = editor.confirmedDraft?.has(key);
+    const unsent = !!(different || invalid || unresolved || confirmedDraft);
+    input.toggleAttribute("data-unsent", unsent);
+    input.setAttribute("aria-invalid", invalid ? "true" : "false");
+    note.toggleAttribute("data-unsent", unsent);
+    const device = Number.isInteger(value) ? displayLimit(key, value) + " " + limitFields[key][1] : "Unavailable";
+    const label = invalid ? "Invalid edit" : unresolved ? "Unverified edit" : confirmedDraft ? "Review current value" : different ? "Unsent" : "";
+    note.textContent = [label, "Device: " + device, !atomic && Number.isInteger(value) ? protectionReceipt(snapshot, id).label : ""].filter(Boolean).join(" · ");
+  }
   let preview = draft.values ? {...actual, ...draft.values} : null;
   if (!atomic && actual && ["clcv","slcv","shcv","chcv","cnam","csam","dnam","dsam"].every(k => Number.isInteger(actual[k])) &&
       actual.clcv >= 500 && actual.chcv <= 5000 && actual.clcv < actual.slcv && actual.slcv < actual.shcv && actual.shcv < actual.chcv &&
       0 <= actual.csam && actual.csam < actual.cnam && actual.cnam <= 300 && 0 <= actual.dsam && actual.dsam < actual.dnam && actual.dnam <= 300)
     preview = actual;
   renderLimitPreview(preview, !preview && editor.edited.size > 0);
-  if (editor.review && (draft.payload !== editor.review.payload || protectionBaseline(actual) !== editor.review.baseline)) {
+  if (!editor.busy && editor.review && (draft.payload !== editor.review.payload || protectionBaseline(actual) !== editor.review.baseline)) {
     editor.review = null;
     editor.message = "Settings changed. Review your edits again.";
   }
   const paused = snapshot.command_control?.writes_paused === true;
+  const operation = snapshot.derived?.operation;
+  const enabled = operation?.permission === 1 && Date.now() < Date.parse(operation.valid_until);
   const fresh = Date.now() < Date.parse(snapshot.derived?.protection_save_until);
+  const block = paused ? "Writes paused. Review controller state in Debug." :
+    !snapshot.command_control?.protection_context ? "Reconnect and review device settings." :
+    !receipt.current || !actual ? "Read current device settings before setting limits." :
+    actual.rev >= 0xffffffff ? "Settings revision exhausted." :
+    enabled ? "Disable operation before setting limits." :
+    !fresh && features.operation && !(operation?.permission === 0 && Date.now() < Date.parse(operation.valid_until))
+      ? "Wait for the device to confirm operation is disabled." :
+    !fresh && !features.operation && snapshot.telemetry?.SOUR?.commissioned ? "Inhibit charge and discharge before setting limits." :
+    !fresh ? "Wait for fresh zero charge and discharge limits." : "";
   $("readProtection").disabled = !operator || !verified || editor.busy;
   $("reviewProtection").hidden = $("discardProtection").hidden = !atomic;
   const repair = atomic && actual?.fault === 1 && !!draft.changes;
-  $("reviewProtection").disabled = !canEdit || paused || (!draft.changes?.length && !repair);
-  $("discardProtection").disabled = !canEdit || !editor.edited.size;
+  $("reviewProtection").disabled = !canEdit || (!draft.changes?.length && !repair);
+  $("discardProtection").disabled = !operator || editor.busy || !editor.edited.size;
   $("protectionReview").hidden = !editor.review;
-  $("saveProtection").disabled = !canEdit || paused || !editor.review || !fresh || actual.rev >= 0xffffffff;
-  const status = editor.message || (!atomic ? "Read-only controller settings." : !actual ? "Waiting for controller settings." :
-    actual.fault ? "Controller settings fault." : "");
-  const hint = (editor.edited.size || repair) && (draft.error || (paused ? "Writes paused. Review the controller state." :
-    !fresh ? "Saving requires a recent settings read and inhibited charge and discharge." : ""));
-  $("protectionStatus").textContent = [status, hint].filter(Boolean).join(" ");
+  $("saveProtection").disabled = !canEdit || !editor.review || !!block;
+  const status = !atomic ? "Read-only controller settings." : !actual ? "Waiting for controller settings." :
+    actual.fault ? "Device reports a settings storage fault." : "";
+  const hint = editor.busy ? "" : draft.error && editor.edited.size ? draft.error : editor.review ? block : "";
+  $("protectionStatus").textContent = [status, editor.message, hint].filter(Boolean).join(" ");
 }
 
 async function protectionAction(action) {
   const editor = state.protection;
   if (!editor || editor.busy) return;
   const button = action === "read" ? "readProtection" : action === "review" ? "reviewProtection" : "saveProtection";
-  if ($(button).disabled) return;
+  renderProtection(state.latest);
+  if (editor !== state.protection || $(button).disabled) return;
   const reviewed = editor.review;
+  const version = editor.editVersion;
+  const previous = state.latest.telemetry?.PRMS;
+  const expectedRevision = previous?.rev + 1;
+  const baseline = protectionBaseline(previous);
+  const onStart = action === "review" && previous ? protectionDraft(previous).payload : null;
   editor.busy = true;
+  editor.reviewingBaseline = action === "review" ? baseline : null;
+  editor.reviewSuperseded = false;
   editor.message = "";
+  $("protectionResult").textContent = action === "save" ? "Setting limits…" : "Reading device settings…";
+  let op, verifiedSet = false;
   renderProtection(state.latest);
   try {
     const command = action === "save" ? "SET+PRMS=" + reviewed.payload : "GET+PRMS";
@@ -1683,24 +1770,50 @@ async function protectionAction(action) {
     const commands = !features.protection && action === "read" ? features.legacy_parameter_reads.map(key => "GET+" + key) : [command];
     for (const request of commands) {
       if (state.protection !== editor) return;
-      await api("/api/command", {method: "POST", body: JSON.stringify({command: request})});
+      const body = {command: request};
+      if (action === "save") body.protection_context = reviewed.context;
+      const result = await api("/api/command", {method: "POST", body: JSON.stringify(body)}, operation => {
+        if (state.protection !== editor) return;
+        op = operation;
+        if (operation.status !== "confirmed") $("protectionResult").textContent = operationUpdate(operation);
+      });
+      if (state.protection !== editor) return;
+      op = result.operation;
+      if (op?.status !== "confirmed" || op.command !== request) throw new Error("No matching command confirmation received.");
     }
-    if (state.protection !== editor) return;
+    if (action === "save") {
+      const saved = op.verified_settings;
+      verifiedSet = saved?.profile === previous.profile && saved.rev === expectedRevision && saved.fault === 0 &&
+        protectionKeys(saved.profile).every(key => saved[key] === reviewed.values[key]);
+      if (!verifiedSet) throw new Error("Protection write unverified. Read device settings and review.");
+      editor.confirmedRevision = saved.rev;
+      $("protectionResult").textContent = lastAction(op, "Set protection limits confirmed · revision " + saved.rev);
+    }
     const snapshot = await api("/api/state");
     if (state.protection !== editor) return;
     render(snapshot);
     if (state.protection !== editor) return;
+    if (!state.auth?.authenticated || !["operator","admin"].includes(state.auth.role))
+      throw new Error("Operator access required.");
     const actual = state.latest.telemetry?.PRMS;
-    if (action === "read" && !actual?.fault) {
-      editor.message = "Got protection limits";
-    } else if (action === "save") {
+    const current = protectionReceipt(state.latest, "PRMS").current;
+    if (action === "save") {
       editor.review = null;
+      if (version !== editor.editVersion || !current || protectionBaseline(actual) !== protectionBaseline(op.verified_settings))
+        throw new Error(current && actual ? "Device settings or draft changed. Review again." : "Current device readback unavailable. Read device settings.");
       editor.edited.clear();
-      editor.message = "Settings saved and verified.";
-    } else if (action === "review" && actual) {
+      editor.unresolved.clear();
+      editor.confirmedDraft = null;
+    } else if (action === "read") {
+      $("protectionResult").textContent = lastAction(op, "Read device settings");
+    } else {
+      if (!actual || !current) throw new Error("Current device readback unavailable. Read device settings.");
       const draft = protectionDraft(actual);
-      if (!draft.changes || (!draft.changes.length && actual.fault !== 1)) throw new Error(draft.error || "No changes to save.");
-      editor.review = {payload: draft.payload, baseline: protectionBaseline(actual)};
+      if (version !== editor.editVersion || editor.reviewSuperseded || baseline !== protectionBaseline(actual) || onStart !== draft.payload)
+        throw new Error("Device settings or draft changed. Review again.");
+      if (!draft.changes || (!draft.changes.length && actual.fault !== 1)) throw new Error(draft.error || "No changes to set.");
+      editor.review = {payload: draft.payload, values: draft.values, baseline, context: state.latest.command_control?.protection_context};
+      $("protectionResult").textContent = lastAction(op, "Reviewed protection limits");
       $("protectionChanges").replaceChildren();
       if (actual.fault === 1) {
         const item = document.createElement("li");
@@ -1714,9 +1827,26 @@ async function protectionAction(action) {
       }
     }
   } catch (error) {
-    if (state.protection === editor) { editor.review = null; editor.message = error.message; }
+    if (state.protection === editor) {
+      editor.review = null;
+      if (action === "save") {
+        if (verifiedSet) {
+          editor.confirmedDraft = new Set(editor.edited);
+          editor.unresolved.clear();
+        } else {
+          editor.confirmedDraft = null;
+          for (const key of editor.edited) editor.unresolved.add(key);
+        }
+      }
+      if (!verifiedSet) $("protectionResult").textContent = op ? lastAction(op,
+        op.status === "confirmed" ? (action === "save" ? "Protection write unverified" : "Read device settings") :
+        op.command.split("=")[0] + " · " + (op.status === "pending" ? "outcome unknown" : op.status)) : "";
+      editor.message = error.message;
+      if (verifiedSet && !editor.message.startsWith("Device settings") && !editor.message.startsWith("Current device"))
+        editor.message = "Current device readback unavailable. " + editor.message;
+    }
   } finally {
-    if (state.protection === editor) { editor.busy = false; renderProtection(state.latest); }
+    if (state.protection === editor) { editor.reviewingBaseline = null; editor.busy = false; renderProtection(state.latest); }
   }
 }
 
@@ -1765,22 +1895,33 @@ async function sendPackCommand(command, readback) {
   if (state.configBusy) return;
   const epoch = state.sessionEpoch;
   const controller = state.configDraftKey;
+  const sequence = ++state.settingsRequest;
   state.configBusy = true;
   $("currentControlError").textContent = $("settingsResult").textContent = "";
   applyPermissions();
+  let operation;
+  const report = op => {
+    operation = op;
+    if (sequence === state.settingsRequest && epoch === state.sessionEpoch && controller === state.configDraftKey && op.status !== "confirmed")
+      $("settingsResult").textContent = operationUpdate(op);
+  };
   try {
-    const result = await api("/api/command", {method:"POST", body:JSON.stringify({command})});
+    const result = await api("/api/command", {method:"POST", body:JSON.stringify({command})}, report);
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     if (!result.operation) throw new Error("No confirmation received.");
+    if (sequence === state.settingsRequest) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
     await api("/api/command", {method:"POST", body:JSON.stringify({command:readback})});
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     const snapshot = await api("/api/state");
     if (epoch === state.sessionEpoch) {
       render(snapshot);
-      if (controller === state.configDraftKey) $("settingsResult").textContent = actionDescription(result.operation);
+      if (sequence === state.settingsRequest && controller === state.configDraftKey) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
     }
   } catch (error) {
-    if (epoch === state.sessionEpoch && controller === state.configDraftKey) $("currentControlError").textContent = error.message;
+    if (sequence === state.settingsRequest && epoch === state.sessionEpoch && controller === state.configDraftKey) {
+      if (operation?.status === "pending") $("settingsResult").textContent = lastAction(operation, "Outcome unknown");
+      $("currentControlError").textContent = error.message;
+    }
   } finally {
     if (epoch === state.sessionEpoch) { state.configBusy = false; applyPermissions(); }
   }
@@ -1789,16 +1930,26 @@ async function sendPackCommand(command, readback) {
 async function sendCurrentCommand(command, fromSettings = true) {
   const epoch = state.sessionEpoch;
   const controller = state.configDraftKey;
+  const sequence = fromSettings ? ++state.settingsRequest : null;
   const errorField = $(fromSettings ? "currentControlError" : "commandError");
   errorField.textContent = "";
   if (fromSettings) $("settingsResult").textContent = "";
+  let operation;
+  const report = op => {
+    operation = op;
+    if (fromSettings && sequence === state.settingsRequest && epoch === state.sessionEpoch && controller === state.configDraftKey && op.status !== "confirmed")
+      $("settingsResult").textContent = operationUpdate(op);
+  };
   try {
-    const result = await api("/api/command", { method: "POST", body: JSON.stringify({ command }) });
+    const result = await api("/api/command", { method: "POST", body: JSON.stringify({ command }) }, report);
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     if (!result.operation) throw new Error("No confirmation received.");
-    if (fromSettings) $("settingsResult").textContent = actionDescription(result.operation);
+    if (fromSettings && sequence === state.settingsRequest) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
   } catch (error) {
-    if (epoch === state.sessionEpoch && controller === state.configDraftKey) errorField.textContent = error.message;
+    if ((!fromSettings || sequence === state.settingsRequest) && epoch === state.sessionEpoch && controller === state.configDraftKey) {
+      if (fromSettings && operation?.status === "pending") $("settingsResult").textContent = lastAction(operation, "Outcome unknown");
+      errorField.textContent = error.message;
+    }
   }
 }
 
@@ -1915,12 +2066,12 @@ async function boot() {
   $("saveProtection").addEventListener("click", () => protectionAction("save"));
   $("discardProtection").addEventListener("click", () => {
     const editor = state.protection;
-    editor.edited.clear(); editor.review = null; editor.message = "";
+    editor.edited.clear(); editor.unresolved.clear(); editor.confirmedDraft = null; editor.editVersion++; editor.review = null; editor.message = "";
     renderProtection(state.latest);
   });
   for (const key of Object.keys(limitFields)) $("limit" + key.toUpperCase()).addEventListener("input", () => {
     const editor = state.protection;
-    editor.edited.add(key); editor.review = null; editor.message = "";
+    editor.editVersion++; editor.edited.add(key); editor.unresolved.delete(key); editor.confirmedDraft?.delete(key); editor.review = null; editor.message = "";
     renderProtection(state.latest);
   });
   $("geometryForm").addEventListener("submit", event => {

@@ -1,6 +1,7 @@
 """One serial owner; fresh observations never imply causality or persistence."""
 from __future__ import annotations
 import asyncio
+import hashlib
 from collections import OrderedDict
 import re
 import time
@@ -67,6 +68,7 @@ class Broker:
         self.connection_lock = asyncio.Lock()
         self.queue = asyncio.Queue(maxsize=32)
         self.operations = OrderedDict()
+        self.service_id = uuid.uuid4().hex
         self.generation = 0
         self.current = None
         self.waiter = None
@@ -121,7 +123,17 @@ class Broker:
             return 'Enable requires fresh inhibited state and ready controller inputs.'
         return None
 
-    def submit(self, text, actor, token=None):
+    def protection_context(self):
+        connection = self.hub.state.connection
+        protocol = self.hub.protocol
+        if not (connection.connected and connection.verified and not connection.disconnecting and
+                connection.controller_uid and connection.last_connected_at and protocol and self.hub.state.profile.protection_profile):
+            return None
+        parts = (self.service_id, str(self.generation), connection.controller_uid, connection.last_connected_at,
+                 protocol['boot'], self.hub.state.profile.name)
+        return hashlib.sha256('|'.join(parts).encode()).hexdigest()
+
+    def submit(self, text, actor, token=None, protection_context=None):
         command = normalize_command(text).text
         if command.startswith(('SET+OPER=', 'SET+PRMS=')) and (token is None or not self.authorize(token)):
             raise RuntimeError('Operation requires an active operator session.')
@@ -138,10 +150,14 @@ class Broker:
             raise RuntimeError('Serial commands stopped by Disconnect; connect again before submitting commands.')
         if self.queue.full() or len([o for o in self.operations.values() if o['status'] == 'pending']) >= 32:
             raise RuntimeError('Command queue full.')
+        if command.startswith('SET+PRMS=') and (not protection_context or protection_context != self.protection_context()):
+            raise RuntimeError("Controller context changed or missing. Read and review limits in Settings.")
         restriction = self.write_restriction(command)
         if restriction:
             raise RuntimeError(restriction)
         op = dict(id=uuid.uuid4().hex, command=command, actor=actor, status='pending', detail='Queued', generation=self.generation, created_at=time.time(), sent_at=None, reply=None, persistence='not established')
+        if command.startswith('SET+PRMS='):
+            op['protection_context'] = protection_context
         self.operations[op['id']] = op
         while len(self.operations) > 128:
             first = next(iter(self.operations))
@@ -190,6 +206,9 @@ class Broker:
                 status = 'confirmed' if ack['status'] == 'applied' else 'rejected' if ack['status'] == 'rejected' else 'uncertain'
                 if ack['key'] in {'SDIR','PCFG'} and ack['status'] in {'applied','partial','uncertain'}:
                     self.hub.state.invalidate_current(ack['key'])
+                if cmd == 'SET+OPER=0' and ack['status'] == 'applied':
+                    # A zero received while Disable was in flight predates confirmed inhibition.
+                    self.hub.state.forget('CCLA', 'DCLA')
                 op['persistence'] = ack['nvs']
                 op['scopes'] = {key: ack[key] for key in ('ram', 'rtc', 'nvs')}
                 detail = f"{ack['status']}: RAM {ack['ram']}; RTC {ack['rtc']}; NVS {ack['nvs']}; value {ack['value']}; {ack['reason']}."
@@ -250,6 +269,9 @@ class Broker:
                     if token is not None and not self.authorize(token):
                         self.finish(op, 'rejected', 'Session expired, revoked or no longer authorized before sending.')
                         continue
+                    if 'protection_context' in op and op['protection_context'] != self.protection_context():
+                        self.finish(op, 'rejected', 'Controller changed before sending. Review limits again.')
+                        continue
                     restriction = self.write_restriction(op['command'])
                     if restriction:
                         self.finish(op, 'rejected', restriction)
@@ -272,6 +294,8 @@ class Broker:
                         self.hub.state.forget('OPER', 'C2DG')
                         self.observed.pop('OPER', None)
                         self.observed.pop('C2DG', None)
+                    if key == 'OPER' and op['command'].startswith('SET+'):
+                        self.hub.state.forget('CCLA', 'DCLA')
                     if key == 'PRMS' and op['command'].startswith('SET+'):
                         self.hub.state.forget('PRMS')
                         self.observed.pop('PRMS', None)
@@ -305,6 +329,8 @@ class Broker:
                         status, detail, reply = 'uncertain', 'Connection generation changed during transport handoff; outcome unknown.', None
                         op.pop('scopes', None)
                         op['persistence'] = 'not established'
+                    if status == 'confirmed' and key == 'PRMS' and op.get('_readback'):
+                        op['verified_settings'] = parse_telemetry_line(reply).value
                     self.finish(op, status, detail, reply)
                     if op['command'].startswith('SET+') and not self.blocked and status in {'confirmed', 'rejected'}:
                         self.store.metadata('write-quarantine', '0')

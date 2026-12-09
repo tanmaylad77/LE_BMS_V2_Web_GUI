@@ -112,14 +112,14 @@ test('Settings reports confirmed commands briefly and keeps rejected or uncertai
   ]) {
     view.context.reply = () => response({operation:{command, status:'confirmed', id:'command', detail}});
     await view.run('sendCurrentCommand(' + JSON.stringify(command) + ')');
-    assert.equal(view.elements.get('settingsResult').textContent, summary);
+    assert.equal(view.elements.get('settingsResult').textContent, "Last action: " + summary);
     assert.equal(view.elements.get('currentControlError').textContent, '');
     assert.equal(view.run('state.results[0].detail'), detail);
   }
   for (const status of ['uncertain','rejected','failed']) {
     view.context.reply = () => response({operation:{id:'command', command:'SET+OPER=1', status, detail}});
     await view.run('sendCurrentCommand("SET+OPER=1")');
-    assert.equal(view.elements.get('settingsResult').textContent, '');
+    assert.match(view.elements.get('settingsResult').textContent, new RegExp(status));
     assert.match(view.elements.get('currentControlError').textContent, new RegExp(status));
     assert.equal(view.elements.get('actionResults').children[0].textContent,
       'SET+OPER=1 · ' + status + ' · Controller result. see readback');
@@ -137,4 +137,19 @@ test('Settings directs paused operators to Debug recovery and clears the prompt 
   view.run('state.latest.command_control.writes_paused=false; applyPermissions()');
   assert.equal(view.elements.get('settingsWriteStatus').textContent, '');
   assert.equal(view.elements.get('reconcile').hidden, true);
+});
+
+test('last action uses broker submission time for pending and terminal outcomes', async () => {
+  const view = dashboard(), created = 1700000000;
+  let finish;
+  const op = {id:'one',command:'GET+CAPA',status:'pending',created_at:created};
+  view.context.reply = route => route === '/api/command' ? response({operation:op}) :
+    new Promise(resolve => { finish=resolve; });
+  const request = view.run('sendCurrentCommand("GET+CAPA")');
+  await new Promise(resolve => setImmediate(resolve));
+  const timestamp = view.run('shortTimestamp('+created+' * 1000)');
+  assert.equal(view.elements.get('settingsResult').textContent,'Last action: GET+CAPA · pending at '+timestamp);
+  finish(response({operation:{...op,status:'confirmed',completed_at:created+100000}}));
+  await request;
+  assert.equal(view.elements.get('settingsResult').textContent,'Last action: Got capacity at '+timestamp);
 });

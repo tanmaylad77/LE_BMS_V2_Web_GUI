@@ -29,6 +29,7 @@ class ConnectRequest(BaseModel):
     port: str = Field(min_length=1, max_length=256)
 class CommandRequest(BaseModel):
     command: str = Field(max_length=128)
+    protection_context: str | None = Field(default=None, max_length=64)
 class BNodeActionRequest(BaseModel):
     action: str = Field(max_length=64)
 class LoginRequest(BaseModel):
@@ -204,6 +205,7 @@ class Hub:
     async def snapshot(self):
         result = self.state.snapshot()
         result['command_control'] = {'writes_paused': self.broker.blocked, 'generation': self.broker.generation, 'server_polling': True, 'verified': self.state.connection.verified, 'capabilities': sorted(self.protocol['caps']) if self.protocol else [], 'measurement_revision': self.state.measurement_revision}
+        result['command_control']['protection_context'] = self.broker.protection_context()
         result['selected_usb'] = json.loads(self.selected_identity.encode()) if self.selected_identity else None
         return result
 
@@ -397,17 +399,17 @@ def create_app(settings=None):
         await hub.request_disconnect()
         store.audit(session['name'], 'disconnect-requested')
         return JSONResponse(await hub.snapshot(), status_code=202)
-    def submit(text, request):
+    def submit(text, request, protection_context=None):
         session = identity(request, 'operator')
         try:
-            return JSONResponse({'operation': hub.broker.submit(text, session['name'], request.cookies[COOKIE])}, status_code=202)
+            return JSONResponse({'operation': hub.broker.submit(text, session['name'], request.cookies[COOKIE], protection_context)}, status_code=202)
         except CommandError as exc:
             raise HTTPException(400, str(exc))
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
     @app.post('/api/command')
     async def command(body: CommandRequest, request: Request):
-        return submit(body.command, request)
+        return submit(body.command, request, body.protection_context)
     @app.post('/api/b-node')
     async def b_node(body: BNodeActionRequest, request: Request):
         try:

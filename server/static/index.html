@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Loup Energy | Battery management</title>
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=17" />
+    <link rel="stylesheet" href="/static/styles.css?v=18" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -154,33 +154,34 @@
 
       <section id="page-settings" class="page">
         <section class="panel" id="protectionPanel" hidden>
-          <div class="panel-head"><h2>Protection limits</h2><button id="readProtection" type="button" class="secondary">Read settings</button></div>
+          <div class="panel-head"><h2>Protection limits</h2><button id="readProtection" type="button" class="secondary">Read device</button></div>
+          <p id="protectionReceipt" class="muted"></p>
           <div class="protection-layout">
             <form id="protectionForm">
               <div class="protection-fields">
                 <fieldset><legend>Cell voltage</legend>
-                  <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" required /></label>
-                  <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" required /></label>
+                  <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" aria-describedby="deviceSLCV" required /></label><small id="deviceSLCV" class="device-limit"></small>
+                  <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" aria-describedby="deviceSHCV" required /></label><small id="deviceSHCV" class="device-limit"></small>
                   <p class="muted" id="voltageCutoffs"></p>
                 </fieldset>
                 <fieldset><legend>Charge current</legend>
-                  <label>Normal limit (A)<input type="number" id="limitCNAM" step="1" required /></label>
-                  <label>Taper limit (A)<input type="number" id="limitCSAM" step="1" required /></label>
+                  <label>Normal limit (A)<input type="number" id="limitCNAM" step="1" aria-describedby="deviceCNAM" required /></label><small id="deviceCNAM" class="device-limit"></small>
+                  <label>Taper limit (A)<input type="number" id="limitCSAM" step="1" aria-describedby="deviceCSAM" required /></label><small id="deviceCSAM" class="device-limit"></small>
                   <p class="muted" id="chargeCutoff"></p>
                 </fieldset>
                 <fieldset><legend>Discharge current</legend>
-                  <label>Normal limit (A)<input type="number" id="limitDNAM" step="1" required /></label>
-                  <label>Taper limit (A)<input type="number" id="limitDSAM" step="1" required /></label>
+                  <label>Normal limit (A)<input type="number" id="limitDNAM" step="1" aria-describedby="deviceDNAM" required /></label><small id="deviceDNAM" class="device-limit"></small>
+                  <label>Taper limit (A)<input type="number" id="limitDSAM" step="1" aria-describedby="deviceDSAM" required /></label><small id="deviceDSAM" class="device-limit"></small>
                   <p class="muted" id="dischargeCutoff"></p>
                 </fieldset>
-                <fieldset class="temperature-settings"><legend>Charge temperature</legend>
-                  <label>Low recovery (°C)<input type="number" id="limitCSTL" step="1" required /></label>
-                  <label>High recovery (°C)<input type="number" id="limitCSTH" step="1" required /></label>
+                <fieldset class="temperature-settings" hidden disabled><legend>Charge temperature</legend>
+                  <label>Low recovery (°C)<input type="number" id="limitCSTL" step="1" aria-describedby="deviceCSTL" required /></label><small id="deviceCSTL" class="device-limit"></small>
+                  <label>High recovery (°C)<input type="number" id="limitCSTH" step="1" aria-describedby="deviceCSTH" required /></label><small id="deviceCSTH" class="device-limit"></small>
                   <p class="muted" id="chargeTempCutoffs"></p>
                 </fieldset>
-                <fieldset class="temperature-settings"><legend>Discharge temperature</legend>
-                  <label>Low recovery (°C)<input type="number" id="limitDSTL" step="1" required /></label>
-                  <label>High recovery (°C)<input type="number" id="limitDSTH" step="1" required /></label>
+                <fieldset class="temperature-settings" hidden disabled><legend>Discharge temperature</legend>
+                  <label>Low recovery (°C)<input type="number" id="limitDSTL" step="1" aria-describedby="deviceDSTL" required /></label><small id="deviceDSTL" class="device-limit"></small>
+                  <label>High recovery (°C)<input type="number" id="limitDSTH" step="1" aria-describedby="deviceDSTH" required /></label><small id="deviceDSTH" class="device-limit"></small>
                   <p class="muted" id="dischargeTempCutoffs"></p>
                 </fieldset>
               </div>
@@ -188,6 +189,13 @@
                 <button id="reviewProtection" type="submit" disabled>Review changes</button>
                 <button id="discardProtection" type="button" class="secondary" disabled>Discard edits</button>
               </div>
+              <div id="protectionReview" hidden>
+                <h3>Review changes</h3>
+                <ul id="protectionChanges"></ul>
+                <button id="saveProtection" type="button" disabled>Set on device</button>
+              </div>
+              <p id="protectionResult" class="muted" role="status"></p>
+              <p id="protectionStatus" role="status" class="muted"></p>
             </form>
             <figure class="limit-preview">
               <figcaption>Voltage-only current limits</figcaption>
@@ -200,12 +208,7 @@
               <p id="limitChartStatus" class="muted"></p>
             </figure>
           </div>
-          <div id="protectionReview" hidden>
-            <h3>Review changes</h3>
-            <ul id="protectionChanges"></ul>
-            <button id="saveProtection" type="button" disabled>Save changes</button>
-          </div>
-          <p id="protectionStatus" role="status" class="muted"></p>
+
         </section>
         <p id="settingsWriteStatus" class="muted" role="status"></p>
         <section id="operationSettings" class="panel" hidden>
@@ -280,6 +283,7 @@
             <div class="source-details" id="sourceDetails" hidden>
               <div><span>Boot</span><strong id="bootChip">--</strong></div>
               <div><span>Charge estimate</span><strong id="svalChip">--</strong></div>
+              <div><span>Controller model</span><strong id="deviceModel">Unavailable</strong></div>
               <div><span>Firmware</span><strong id="firmwareVersion">Unavailable</strong></div>
               <div><span>Controller ID</span><strong id="deviceIdentity">Unavailable</strong></div>
               <div><span>Current source</span><strong id="currentSource">Unavailable</strong></div>
@@ -373,6 +377,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=28"></script>
+    <script src="/static/app.js?v=29"></script>
   </body>
 </html>

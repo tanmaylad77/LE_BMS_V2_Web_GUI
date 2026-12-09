@@ -846,6 +846,8 @@ test('operating permission, CAN batches and controls expire independently of the
 function settingsSnapshot(profile = 'v1') {
   const data = v1Snapshot();
   data.profile.features.protection = profile;
+  data.command_control.protection_context = 'test-context';
+  data.updated_at.PRMS = new Date().toISOString();
   data.command_control.capabilities.push('txn_prms', 'prms_' + profile);
   data.telemetry.PRMS = {profile, rev: 0, fault: 0, clcv: 3000, slcv: 3150, shcv: 3400, chcv: 3550,
     cnam: 200, csam: 150, dnam: 250, dsam: 200, ccam: 0, dcam: 0, cmax: 200, dmax: 250};
@@ -865,7 +867,7 @@ test('settings review reads first, preserves edits on refresh and saves exactly 
     const cmd = JSON.parse(opts.body).command;
     calls.push(cmd);
     if (cmd.startsWith('SET+PRMS=')) { data.telemetry.PRMS.rev++; data.telemetry.PRMS.cnam = 195; }
-    return {operation: {status:'confirmed'}};
+    return {operation: {status:'confirmed', command:cmd, created_at:1700000000, verified_settings:{...data.telemetry.PRMS}}};
   };
   view.run(data, 'api=request; $("limitCNAM").value="195"; state.protection.edited.add("cnam"); render(snapshot)');
   assert.equal(view.elements.get('limitCNAM').value, '195');
@@ -884,7 +886,7 @@ test('settings review reads first, preserves edits on refresh and saves exactly 
   await vm.runInContext('protectionAction("save")',view.context);
   assert.deepEqual(calls,['GET+PRMS','GET+PRMS','SET+PRMS=v1:4:3150:3400:195:150:250:200']);
   assert.equal(view.elements.get('reviewProtection').disabled,true);
-  assert.equal(view.elements.get('protectionStatus').textContent,'Settings saved and verified.');
+  assert.match(view.elements.get('protectionResult').textContent,/Set protection limits confirmed · revision 5 at /);
 });
 
 test('V2 temperature ranges, viewer permissions, inhibited-save gate and unchanged proposals', async () => {
@@ -901,7 +903,7 @@ test('V2 temperature ranges, viewer permissions, inhibited-save gate and unchang
   data.derived.protection_save_until = null;
   view.run(data,'$("limitDSTL").value="-19"; render(snapshot)');
   assert.equal(view.elements.get('reviewProtection').disabled,false);
-  view.context.readResponse = async route => route === '/api/state' ? data : {};
+  view.context.readResponse = async route => route === '/api/state' ? data : {operation:{status:'confirmed',command:'GET+PRMS'}};
   await vm.runInContext('api=readResponse; protectionAction("review")',view.context);
   assert.equal(view.elements.get('saveProtection').disabled,true);
   data.derived.protection_save_until = new Date(Date.now()+5000).toISOString();
@@ -941,7 +943,7 @@ test('storage fault allows reviewed repair with unchanged values and verifies th
     const command = JSON.parse(opts.body).command;
     commands.push(command);
     if (command.startsWith('SET+')) Object.assign(data.telemetry.PRMS, {rev: 1, fault: 0});
-    return {};
+    return {operation:{status:'confirmed',command,verified_settings:{...data.telemetry.PRMS}}};
   };
   await vm.runInContext('api=repair; protectionAction("review")', view.context);
   assert.match(view.elements.get('protectionChanges').children[0].textContent,/clear the protection storage fault/);
@@ -1103,4 +1105,124 @@ test('controller changes clear Settings feedback and discard late command result
   data.connection.connected = false;
   view.run(data);
   assert.equal(view.elements.get('settingsResult').textContent, '');
+});
+
+test('applicable fields and native required constraints follow the verified profile', () => {
+  const view = dashboard(), thermal = {};
+  const html = fs.readFileSync(path.join(__dirname, '../server/static/index.html'), 'utf8');
+  assert.match(html, /id="controllerTitle">Battery management</);
+  const required = [...html.matchAll(/<input type="number" id="limit([A-Z]{4})"[^>]+required/g)].map(match => match[1]);
+  assert.equal(required.length,10);
+  view.context.document.querySelectorAll = selector => selector === '.temperature-settings' ? [thermal] : [];
+  for (const schema of ['v1','v2','v1']) {
+    const model = settingsSnapshot(schema);
+    model.profile.name = 'LE_BMS_A_' + schema.toUpperCase() + '_Central';
+    view.run(model, 'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+    assert.equal(view.elements.get('deviceModel').textContent, model.profile.name);
+    assert.equal(view.elements.has('controllerTitle'), false);
+    assert.equal(thermal.disabled, schema === 'v1');
+    for (const id of required) {
+      const input = view.elements.get('limit'+id);
+      assert.equal(input.disabled, schema === 'v1' && id.includes('T'));
+      assert.ok(input.disabled || input.value !== '', id + ' blocks a valid native submit');
+    }
+  }
+  view.run(settingsSnapshot(), 'clearProtection()');
+  for (const id of required) assert.equal(view.elements.get('limit'+id).disabled,true);
+});
+
+test('Read preserves the desired value and Review works while enabled without sending Set', async () => {
+  const view = dashboard(), data = settingsSnapshot(), calls = [];
+  data.derived.protection_save_until = null;
+  data.derived.operation = {permission:1, valid_until:new Date(Date.now()+5000).toISOString()};
+  view.run(data, 'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  view.context.request = async (route, options) => {
+    if (route === '/api/state') return data;
+    const command = JSON.parse(options.body).command;
+    calls.push(command);
+    return {operation:{command,status:'confirmed',created_at:1700000000}};
+  };
+  view.run(data,'api=request; $("limitCNAM").value="190"; state.protection.edited.add("cnam"); render(snapshot)');
+  for (const action of ['read','review']) {
+    await vm.runInContext('protectionAction("'+action+'")', view.context);
+    assert.equal(view.elements.get('limitCNAM').value, '190');
+    assert.match(view.elements.get('deviceCNAM').textContent,/Unsent · Device: 200 A/);
+    assert.ok('data-unsent' in view.elements.get('limitCNAM').attributes);
+  }
+  assert.ok(!view.elements.get('protectionReview').hidden);
+  assert.match(view.elements.get('protectionStatus').textContent,/Disable operation before/);
+  assert.deepEqual(calls,['GET+PRMS','GET+PRMS']);
+  await vm.runInContext('protectionAction("save")',view.context);
+  assert.equal(calls.length,2);
+  view.run(data,'$("limitCNAM").value=""; render(snapshot)');
+  assert.match(view.elements.get('deviceCNAM').textContent,/Invalid edit/);
+  assert.equal(view.elements.get('protectionReview').hidden,true);
+});
+
+test('stale or superseded review never authorizes a protection write', async () => {
+  for (const change of ['revision','edit','stale','missing','controller','viewer']) {
+    const view = dashboard(), data = settingsSnapshot();
+    view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot); $("limitCNAM").value="190"; state.protection.edited.add("cnam"); render(snapshot)');
+    let release;
+    view.context.request = async route => {
+      if (route === '/api/state') return data;
+      await new Promise(resolve => { release=resolve; });
+      return {operation:{command:'GET+PRMS',status:'confirmed',created_at:1700000000}};
+    };
+    const review=vm.runInContext('api=request; protectionAction("review")',view.context);
+    if (change==='revision') data.telemetry.PRMS.rev++;
+    if (change==='edit') view.run(data,'state.protection.editVersion++; $("limitCNAM").value="189"');
+    if (change==='stale') data.updated_at.PRMS=new Date(Date.now()-61000).toISOString();
+    if (change==='missing') delete data.updated_at.PRMS;
+    if (change==='controller') data.command_control.protection_context='another-controller';
+    if (change==='viewer') view.run(data,'state.auth.role="viewer"');
+    view.run(data);
+    release();
+    await review;
+    assert.equal(view.elements.get('saveProtection').disabled,true,change);
+    assert.equal(view.elements.get('protectionReview').hidden,true,change);
+  }
+});
+
+test('Set keeps verified operation history distinct from subsequent device observations', async () => {
+  for (const result of ['match','newer','refresh failure','unknown','unverified']) {
+    const view=dashboard(), data=settingsSnapshot(), calls=[];
+    let submitted=false;
+    view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot); $("limitCNAM").value="190"; state.protection.edited.add("cnam"); render(snapshot)');
+    view.context.request = async (route,opts,report) => {
+      if (route==='/api/state') {
+        if (submitted && result==='refresh failure') throw new Error('Network unavailable');
+        return data;
+      }
+      const body=JSON.parse(opts.body); calls.push(body);
+      const op={command:body.command, created_at:1700000000, status:'confirmed'};
+      if (body.command.startsWith('SET+')) {
+        submitted=true;
+        assert.equal(body.protection_context,'test-context');
+        const saved={...data.telemetry.PRMS, rev:1, cnam:190};
+        data.telemetry.PRMS={...saved};
+        if (result==='newer') Object.assign(data.telemetry.PRMS,{rev:2,cnam:185});
+        if (result==='refresh failure') data.telemetry.PRMS={...saved,rev:0,cnam:200};
+        view.run(data); // a WebSocket observation may precede the command response
+        if (result==='unknown') {
+          report({...op,status:'uncertain'});
+          throw new Error('Mandatory readback mismatch');
+        }
+        if (result!=='unverified') op.verified_settings=saved;
+      }
+      return {operation:op};
+    };
+    await vm.runInContext('api=request; protectionAction("review")',view.context);
+    await vm.runInContext('protectionAction("save")',view.context);
+    assert.equal(calls.length,2);
+    const summary=view.elements.get('protectionResult').textContent;
+    if (['match','newer','refresh failure'].includes(result)) assert.match(summary,/confirmed · revision 1 at /);
+    else assert.doesNotMatch(summary,/confirmed · revision/);
+    assert.equal(view.elements.get('protectionReview').hidden,true);
+    const field=view.elements.get('deviceCNAM').textContent;
+    if (result==='match') assert.equal(field,'Device: 190 A');
+    if (result==='newer') assert.match(field,/Review current value · Device: 185 A/);
+    if (result==='refresh failure') assert.match(view.elements.get('protectionReceipt').textContent,/Awaiting/);
+    if (result==='unknown' || result==='unverified') assert.match(field,/Unverified edit/);
+  }
 });
