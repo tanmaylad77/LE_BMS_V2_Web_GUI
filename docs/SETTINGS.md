@@ -25,3 +25,19 @@ The V1 operating build and V2 with a stored protection record start inhibited on
 ## Host validation
 
 The Mac host suite exercises V1 and V2 schema negotiation, range/order validation, stale revisions, authorization, inhibition, storage faults, and mandatory full readback. Mocked-DOM frontend tests exercise signed V2 temperatures, V1 field visibility, the read-only legacy display, revision changes during review, and explicit storage-fault repair. The suite passed 259 tests with nine Windows-only skips. The separate Node run passed all 72 frontend tests. No live-system or browser visual validation was performed for this GUI revision on the Mac.
+
+## Windows deployment and live V1 validation, 9 December 2026
+
+The Windows suite passed 264 tests with four POSIX-only skips. The deployed service served `index.html`, `app.js` and `styles.css` with hashes matching GUI commit `d3975aa`. An anonymous state request returned HTTP 401.
+
+The authenticated production broker read and saved the following settings on V1 Central firmware `df4aed2`. The low and high cell thresholds stayed at 3.150 V and 3.400 V throughout.
+
+| Controller revision | Normal charge / discharge | Taper charge / discharge | Verified result |
+| --- | --- | --- | --- |
+| 0 | 200 / 250 A | 150 / 200 A | Initial complete controller readback |
+| 1 | 199 / 249 A | 149 / 199 A | Inhibited save confirmed in RAM and NVS, followed by complete readback. A controller-only reset produced a new boot ID, identical settings and inhibited permission. |
+| 2 | 200 / 250 A | 150 / 200 A | Approved limits restored and read back |
+
+The broker rejected invalid current and voltage values, noncanonical payloads, a wrong-profile proposal and a stale revision-0 save. After restoration, the provisional SoC estimate resumed at 80.03%. Operation was explicitly enabled after a fresh zero-limit CAN batch.
+
+Across 55 samples in 60 seconds, the reported charge and discharge limits held at 200 A and 250 A. All 16 cell readings and the selected shunt stayed fresh. Pack telemetry showed 53.33 V and +0.35 A, the CAN error count stayed at zero, and the authenticated WebSocket agreed with the API. Browser visual inspection, physical V2 thermal tests, voltage trips, load changes and a whole-pack power cycle remain unverified in this run.
