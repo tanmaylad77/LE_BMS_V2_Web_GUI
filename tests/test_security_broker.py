@@ -30,6 +30,30 @@ def test_favicon_style_hash_is_scoped_to_the_served_svg(secured):
         assert client.get(path).headers['content-security-policy'] == default
 
 
+def test_install_manifest_and_icons_are_available_before_login(secured):
+    _, client = secured
+    page = client.get('/')
+    assert '<link rel="manifest" href="/static/manifest.json"' in page.text
+    manifest = client.get('/static/manifest.json')
+    assert manifest.headers['content-type'].startswith('application/json')
+    app = manifest.json()
+    assert app['name'] == app['short_name'] == 'Loup Energy'
+    assert app['id'] == app['start_url'] == app['scope'] == '/'
+    assert app['display'] == 'standalone'
+    assert {(icon['sizes'], icon['purpose']) for icon in app['icons']} == {
+        ('192x192', 'any'), ('512x512', 'any'), ('512x512', 'maskable')}
+    for icon in app['icons']:
+        response = client.get('/static/' + icon['src'])
+        assert response.headers['content-type'] == icon['type'] == 'image/png'
+        data = response.content
+        assert data[:8] == bytes.fromhex('89504e470d0a1a0a') and data[12:16] == b'IHDR'
+        width = int.from_bytes(data[16:20], 'big')
+        height = int.from_bytes(data[20:24], 'big')
+        assert f'{width}x{height}' == icon['sizes']
+    assert client.get('/api/state').status_code == 401
+    assert page.headers['cache-control'] == 'no-store'
+
+
 def login(client, role='operator'):
     auth = client.get('/api/auth').json()
     client.headers.update({'Origin': 'http://127.0.0.1:8000', 'X-CSRF-Token': auth['csrf']})

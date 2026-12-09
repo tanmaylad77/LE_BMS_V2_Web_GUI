@@ -1124,6 +1124,7 @@ function receiveSnapshot(snapshot) {
 
 function applyTheme() {
   document.body.classList.toggle("light", !state.dark);
+  $("appThemeColor").content = state.dark ? "#0d1117" : "#f5f7fa";
   $("themeToggle").checked = state.dark;
   localStorage.setItem("le-bms-theme", state.dark ? "dark" : "light");
   if (state.latest) render(state.latest);
