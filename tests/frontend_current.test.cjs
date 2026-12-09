@@ -34,7 +34,7 @@ function dashboard() {
     charts,
   });
   const source = fs.readFileSync(path.join(__dirname, '../server/static/app.js'), 'utf8');
-  // Boot is covered by the coordinator's browser check; run the actual render functions here.
+  // Exercise the render functions with a mocked DOM. This harness excludes application startup.
   vm.runInContext(source.slice(0, source.lastIndexOf('boot().catch')), context);
   vm.runInContext(`
     drawBarChart = (canvas, values, options) => charts.push({values, options});
