@@ -109,3 +109,32 @@ If Edge reports that its PWA commands are unavailable, update Edge or install
 interactively. Start Edge with the dedicated user-data directory and the
 dashboard loopback URL, select **App available** in its address bar, and choose
 **Install**. Use the installed app entry in Edge's Apps menu. [Edge installation instructions](https://learn.microsoft.com/en-us/microsoft-edge/progressive-web-apps/ux)
+
+## Windows installation validation, 9 December 2026
+
+At revision `9a07953`, PowerShell 5.1 resolved the checkout from a direct
+`-File` invocation. A fresh virtual environment and isolated state directory
+started a second loopback dashboard on a separate port with no selected controller.
+The production task migration preserved the running server and serial connection.
+Repeating setup from the ordinary user session succeeded and produced Desktop
+and Start menu entries with the Loup Energy icon.
+
+Edge installed the app using inherited pipes. The app window reported
+standalone display mode and showed the login, Dashboard and Settings pages.
+Closing and reopening Edge restored the authenticated session and live telemetry.
+A simulated client WebSocket loss cleared private readings and showed the
+disconnection. The installed app had zero registered service workers and zero
+Cache Storage entries.
+
+The macOS suite passed 276 tests with 9 Windows-only skips. All 89 frontend
+tests passed. Windows passed 280 tests with 4 POSIX-only skips at `24bce8d`,
+then all 9 launcher tests at `9a07953`.
+
+Opening the Desktop shortcut through Windows Shell launched the registered
+**Loup Energy** window in the user session with debugging disabled. The app
+remained open for testing. All 12 read-only checks passed over 25 authenticated
+snapshots in 22.48 seconds. Eight served assets matched their committed hashes.
+All 16 cells and the selected shunt stayed fresh. The controller retained
+protection revision 7, its 180 A charge taper and active 200 A charge / 250 A
+discharge limits. CAN error counts stayed steady and writes remained available.
+Deployment required no server restart, firmware flash or controller settings write.
