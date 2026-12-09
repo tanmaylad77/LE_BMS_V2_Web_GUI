@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .profiles import CENTRAL_V2_PROFILE, FirmwareProfile
@@ -90,8 +90,14 @@ class BmsState:
             self.updated_at["BCAP"] = at
             return True
 
+        if parsed.key in {"OPER", "C2DG"}:
+            if parsed.key not in self.profile.operation_reads:
+                return False
+            if parsed.level != "ok":
+                self.forget(parsed.key)
+                return False
         if parsed.key == "SOUR" and (parsed.level != "ok" or not self.profile.matches_source(parsed.value)):
-            if self.profile.legacy_counting:
+            if self.profile.legacy_counting or self.profile.operation_supported:
                 # An unusable source report cannot continue to certify an anchored estimate.
                 self.telemetry.pop("SOUR", None)
                 self.updated_at.pop("SOUR", None)
@@ -120,10 +126,45 @@ class BmsState:
 
     def invalidate_current(self, setting=None):
         self.measurement_revision += 1
-        keys = ('ISHN','CFRESH','IINS','IFRESH','IPCK','WPCK','ICLK','SVAL','SOUR','PSOC','RCAP') + (('PCFG','CAPA') if setting == 'PCFG' else ('SDIR',) if setting == 'SDIR' else ())
+        keys = ('ISHN','CFRESH','IINS','IFRESH','IPCK','WPCK','ICLK','SVAL','SOUR','PSOC','RCAP','OPER','C2DG') + (('PCFG','CAPA') if setting == 'PCFG' else ('SDIR',) if setting == 'SDIR' else ())
+        self.forget(*keys)
+
+    def forget(self, *keys):
         for key in keys:
             self.telemetry.pop(key, None)
             self.updated_at.pop(key, None)
+
+    def operation_status(self):
+        now = datetime.now(timezone.utc)
+        def fresh_until(key):
+            if key not in self.updated_at or not self.connection.connected or not self.connection.verified or self.connection.disconnecting:
+                return None
+            at = datetime.fromisoformat(self.updated_at[key])
+            start = self.connection.last_connected_at
+            until = at + timedelta(seconds=6)
+            if at <= now < until and (not start or at >= datetime.fromisoformat(start)):
+                return until.isoformat()
+            return None
+
+        oper_until = fresh_until('OPER') if self.profile.operation_supported else None
+        diag_until = fresh_until('C2DG') if self.profile.can2_diagnostics_supported else None
+        source_until = fresh_until('SOUR') if self.profile.operation_supported else None
+        source = self.telemetry.get('SOUR') if source_until else None
+        diag = self.telemetry.get('C2DG') if diag_until else None
+        permission = self.telemetry.get('OPER') if oper_until else None
+        # Polls can straddle a permission change. Conflicting reports are inconclusive.
+        if (permission == 1 and (not source or source['settings_fault'] is not False)
+                or source and permission is not None and bool(permission) != source['commissioned']):
+            permission = None
+        ready = (permission == 0 and source and not source['commissioned'] and source['settings_fault'] is False
+                 and source['cfresh'] and source['vfresh'] and source['can2'])
+        deadlines = [oper_until, source_until]
+        if self.profile.can2_diagnostics_supported:
+            ready = ready and diag and diag['init'] and diag['batch'] and diag['zero']
+            deadlines.append(diag_until)
+        return {'permission': permission, 'valid_until': min(oper_until, source_until) if permission == 1 else oper_until,
+                'enable_until': min(deadlines) if ready else None,
+                'can2': diag, 'can2_valid_until': diag_until}
 
     def note_tx(self, command: str) -> None:
         self.add_raw_line("tx", command, "command")
@@ -136,13 +177,14 @@ class BmsState:
                 "baudrate": self.profile.baudrate,
                 "cell_count": self.profile.cell_count,
                 "features": self.profile.features(),
-                "commands": [command for command in (*self.profile.allowed_commands, "GET+RTCT", "GET+RTCS", "GET+SOUR", "GET+SDIR", "GET+PCFG") if self.profile.supports_command(command)],
+                "commands": [command for command in (*self.profile.allowed_commands, "GET+RTCT", "GET+RTCS", "GET+SOUR", "GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG") if self.profile.supports_command(command)],
             },
             "connection": self.connection.__dict__,
             "telemetry": self.telemetry,
             "updated_at": self.updated_at,
             "derived": {
                 "cells": cells,
+                "operation": self.operation_status(),
                 "integration": integration_snapshot(self),
                 "cell_min": self._cell_extreme(cells, min),
                 "cell_max": self._cell_extreme(cells, max),

@@ -190,19 +190,19 @@ confirmed. Thread-backed serial writes/flushes retain ownership through repeated
 cancellation until the OS operation finishes; a hung flush keeps the port locked
 rather than allowing overlapping writes or close.
 
-Every uncertain result, including a GET timeout, pauses subsequent SETs and saves
-that quarantine across service restart. Each SET pre-saves the marker before
+Every uncertain result, including a GET timeout, pauses writes across service restart.
+On a verified operating controller, an authenticated operator can still request Disable while paused. Each SET pre-saves the marker before
 handoff to cover process interruption. Operators use **Read state for review**
-(BCAP/BORD/CAPA/PSOC/RCAP/RTCS), inspect the fresh observations, then explicitly
+for the connected profile, inspect the fresh observations, then explicitly
 **Acknowledge uncertainty and allow writes**. Missing/invalid/timed-out queries or
-a generation change prevent acknowledgement. All six observations must have
+a generation change prevent acknowledgement. All required observations must have
 monotonic receipt ages no greater than 60 seconds, with an active connection and
 an idle broker; repeat the reads if review takes longer. This is informed operator review,
 not proof of a prior unknown write: draining or fresh observations cannot replace
 a missing correlated result or prove power-loss retention.
 
 Connect/reconnect/BOOT clears old telemetry and verifies Central before querying
-those six fields. A new controller boot requires reconciliation before writes.
+the negotiated reconciliation fields. A new controller boot requires reconciliation before writes.
 Automatic B-node polling is shared on the server, every three seconds, through
 the same queue; Viewers consume cached results without issuing serial GETs.
 The frontend uses broker results for action messages; RTC/capture snapshots only
@@ -215,3 +215,13 @@ queryable capture drafts/true Cancel, checked Clear/capacity/SoC durability,
 threshold editing and full desktop parity remain deferred. Stop can commit a
 complete capture and is not universal Cancel. See the
 [Central command contract](../../LE_BMS_A_V2_Central/docs/WEB_COMMAND_HANDLING_2026-10-08.md).
+
+## Charge and discharge permission
+
+On a V1 controller advertising `txn_oper`, **Debug → Pack settings → Charge and discharge** shows the current permission. Operators and admins can enable or disable operation. Other profiles omit the controls. The service polls `GET+OPER` and, when advertised by `can2_diag`, `GET+C2DG` every three seconds. Both reads participate in recovery review. The dashboard expires their values after six seconds.
+
+Enable requires a fresh inhibited readback and a matching source report with healthy settings, current, voltage and CAN status. With diagnostics available, the latest batch must also show successful transmission of inhibited limits. The controller checks its own inputs at handoff and can reject the request. A firmware trip or reboot requires a new explicit enable. A valid anchored SoC estimate can remain available while operation is inhibited.
+
+Disable remains available with stale readings, a failed batch or a pre-existing write pause, subject to the same operator, verified connection and negotiated transaction checks. A successful disable preserves an existing pause. A timeout pauses writes without retry. Operation permission is volatile. Only a matching boot, transaction ID, key, value and RAM acknowledgement confirms the write. Use the subsequent permission and limit readings for the current state.
+
+In Debug, **CAN transmit** summarizes the local controller’s last batch. **CAN diagnostics** exposes its initialization, zero-limit batch eligibility, registers and error count. Verify received limits and charger/inverter response on the Cerbo during physical handover.

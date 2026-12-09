@@ -14,6 +14,8 @@ class FirmwareProfile:
     victron_temperature_default_c: int | None = None
     experimental: bool = False
     legacy_counting: bool = False
+    operation_supported: bool = False
+    can2_diagnostics_supported: bool = False
     direction_supported: bool = False
     pack_config_supported: bool = False
     source_status_supported: bool = False
@@ -24,16 +26,24 @@ class FirmwareProfile:
 
     @property
     def reconcile_keys(self) -> tuple[str, ...]:
-        return (*(("BCAP", "BORD") if self.capture_supported else ()), "CAPA", "PSOC", "RCAP", *(("RTCS",) if self.rtc_supported else ()), *(("SOUR",) if self.source_status_supported else ()), *(("SDIR",) if self.direction_supported else ()), *(("PCFG",) if self.pack_config_supported else ()))
+        return (*(("BCAP", "BORD") if self.capture_supported else ()), "CAPA", "PSOC", "RCAP", *(("RTCS",) if self.rtc_supported else ()), *(("SOUR",) if self.source_status_supported else ()), *(("SDIR",) if self.direction_supported else ()), *(("PCFG",) if self.pack_config_supported else ()), *self.operation_reads)
+
+    @property
+    def operation_reads(self) -> tuple[str, ...]:
+        return (*(("OPER",) if self.operation_supported else ()), *(("C2DG",) if self.can2_diagnostics_supported else ()))
 
     @property
     def poll_keys(self) -> tuple[str, ...]:
-        return ("BCAP", "BORD", "BDBG") if self.capture_supported else ()
+        return (*(("BCAP", "BORD", "BDBG") if self.capture_supported else ()), *self.operation_reads)
 
     def supports_command(self, command: str) -> bool:
         key = command[4:].split("=", 1)[0]
         if key in {"BCAP", "BORD", "BDBG", "BCLR"} and not self.capture_supported:
             return False
+        if key == "OPER":
+            return self.operation_supported and command in {"GET+OPER", "SET+OPER=0", "SET+OPER=1"}
+        if key == "C2DG":
+            return self.can2_diagnostics_supported and command == "GET+C2DG"
         if key == "SDIR":
             return self.direction_supported
         if key == "PCFG":
@@ -54,6 +64,7 @@ class FirmwareProfile:
     def features(self) -> dict[str, object]:
         return {"victron_temperature_default_c": self.victron_temperature_default_c, "experimental": self.experimental, "capture": self.capture_supported, "rtc": self.rtc_supported,
                 "temperature_source": self.temperature_source, "current_source": self.current_source,
+                "operation": self.operation_supported, "can2_diagnostics": self.can2_diagnostics_supported,
                 "reconcile_keys": list(self.reconcile_keys), "source_status": self.source_status_supported, "direction": self.direction_supported, "pack_config": self.pack_config_supported}
 
 
@@ -140,6 +151,8 @@ def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
     if model == CENTRAL_V1_PROFILE.name and {"source_status", "voltage_bmic", "current_legacy", "temperature_external"}.issubset(caps):
         return replace(
             CENTRAL_V1_PROFILE,
+            operation_supported="txn_oper" in caps,
+            can2_diagnostics_supported="can2_diag" in caps,
             legacy_counting={"legacy_counting", "txn_psoc"}.issubset(caps),
             victron_temperature_default_c=10 if "victron_temp_default_10c" in caps else None,
             experimental="experimental" in caps,

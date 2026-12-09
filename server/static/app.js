@@ -189,7 +189,27 @@ function renderProfile(snapshot) {
     !source.commissioned ? "Charge and discharge inhibited" : "";
   $("sourceStatus").hidden = !features.source_status || !limitStatus;
   $("sourceStatus").textContent = limitStatus;
-  $("canTransmit").textContent = !source ? "Unavailable" : source.can2 ? "Accepted by driver" : "Unavailable";
+  const operation = snapshot.derived?.operation;
+  const live = snapshot.connection?.verified === true && snapshot.connection.connected && !snapshot.connection.disconnecting;
+  const current = until => live && Date.now() < Date.parse(until);
+  const permission = current(operation?.valid_until) ? operation.permission : null;
+  for (const key of ["CCLA", "DCLA"]) {
+    const at = Date.parse(snapshot.updated_at?.[key]);
+    const elapsed = Date.now() - at;
+    const value = telemetry[key];
+    const recent = live && elapsed >= 0 && elapsed < 6000
+      && (!snapshot.connection.last_connected_at || at >= Date.parse(snapshot.connection.last_connected_at));
+    $(key).textContent = features.operation && (!recent || !Number.isFinite(value) || value < 0)
+      ? "Unavailable" : formatValue(value, units[key]);
+  }
+  $("operationSettings").hidden = !features.operation;
+  $("operationPermission").textContent = permission === 1 ? "Enabled" : permission === 0 ? "Inhibited" : "Unavailable";
+  $("canDiagnostics").hidden = !features.can2_diagnostics;
+  const diag = current(operation?.can2_valid_until) ? operation.can2 : null;
+  $("canRegisters").textContent = diag ? Object.entries(diag).map(([key, value]) => `${key}=${value}`).join(" · ") : "Unavailable";
+  $("canTransmit").textContent = features.can2_diagnostics
+    ? !diag ? "Unavailable" : !diag.init ? "Controller offline" : diag.batch ? "Batch transmitted" : "Batch unsuccessful"
+    : !source ? "Unavailable" : source.can2 ? "Accepted by driver" : "Unavailable";
   $("shuntAddress").textContent = Number.isInteger(source?.shunt) ? `Shunt ${source.shunt + 1} (address ${source.shunt})` : "Unavailable";
   $("sourceDetails").hidden = snapshot.connection?.verified !== true;
   const shuntDebugAvailable = !snapshot.profile?.commands || snapshot.profile.commands.includes("GET+CDBG");
@@ -236,6 +256,10 @@ function applyPermissions() {
   for (const element of document.querySelectorAll('#directionForm select, #directionForm button')) element.disabled = !operator || !connected || paused || state.configBusy || !features.direction;
   $("applyGeometry").disabled = !operator || !connected || paused || state.configBusy || !features.pack_config || !geometryValid();
   $("applyDirection").disabled = !operator || !connected || paused || state.configBusy || !features.direction || !["0","1"].includes($("shuntDirection").value);
+  const operationControl = operator && connected && state.latest?.connection?.verified === true && !state.latest.connection.disconnecting
+    && features.operation === true && state.latest.command_control?.capabilities?.includes("txn_oper") && !state.configBusy;
+  $("enableOperation").disabled = !operationControl || paused || !(Date.now() < Date.parse(state.latest?.derived?.operation?.enable_until));
+  $("disableOperation").disabled = !operationControl;
   $("refreshPorts").disabled = state.portsBusy;
   $("reconcile").disabled = !operator || !connected || state.recovery.busy;
   $("acknowledge").disabled = !operator || !connected || state.recovery.busy;
@@ -392,7 +416,7 @@ function render(snapshot) {
     connection.verified === true ? "Verified" :
     "Controller unverified · read-only";
 
-  for (const key of ["VPCK", "RCAP", "VCLV", "VCHV", "DCLA", "CCLA", "STAT"]) {
+  for (const key of ["VPCK", "RCAP", "VCLV", "VCHV", "STAT"]) {
     $(key).textContent = formatValue(telemetry[key], units[key]);
   }
   for (const key of ["VCLN", "VCHN", "TCLN", "TCHN"]) {
@@ -1568,6 +1592,8 @@ async function boot() {
     applyTheme();
   });
   setupHeatmapInteraction();
+  $("enableOperation").addEventListener("click", () => sendPackCommand("SET+OPER=1", "GET+OPER"));
+  $("disableOperation").addEventListener("click", () => sendPackCommand("SET+OPER=0", "GET+OPER"));
   $("geometryForm").addEventListener("submit", event => {
     event.preventDefault();
     sendPackCommand(`SET+PCFG=${$("cellCapacityInput").value}:16:${$("parallelInput").value}`, "GET+PCFG");

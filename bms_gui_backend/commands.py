@@ -19,6 +19,8 @@ class SerialCommand:
     text: str
 
     def wire_text(self) -> bytes:
+        if self.text.startswith("SET+OPER="):
+            raise CommandError("Operation requires a correlated transaction.")
         return f"{self.text}\r\n".encode("utf-8")
 
 
@@ -27,9 +29,9 @@ def normalize_command(text: str) -> SerialCommand:
     if not command:
         raise CommandError("Command is empty.")
 
-    if command in {"GET+SDIR", "GET+PCFG"}:
+    if command in {"GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG"}:
         return SerialCommand(command)
-    if re.fullmatch(r"SET\+SDIR=[01]", command):
+    if re.fullmatch(r"SET\+(?:SDIR|OPER)=[01]", command):
         return SerialCommand(command)
     geometry = re.fullmatch(r"SET\+PCFG=([0-9]{1,4}):16:([0-9]{1,2})", command)
     if geometry:

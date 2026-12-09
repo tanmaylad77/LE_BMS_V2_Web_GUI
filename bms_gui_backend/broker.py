@@ -26,11 +26,9 @@ def valid_observation(line, key):
         if not re.fullmatch(r'[0-9]{1,9}', raw):
             return False
         return 1 <= int(raw) <= 2000 if key == 'CAPA' else 0 <= int(raw) <= (10000 if key == 'PSOC' else 200000)
-    if key == 'SDIR':
+    if key in {'SDIR', 'OPER'}:
         return type(parsed.value) is int and parsed.value in (0, 1)
-    if key == 'PCFG':
-        return isinstance(parsed.value, dict)
-    if key == 'SOUR':
+    if key in {'PCFG', 'SOUR', 'C2DG'}:
         return isinstance(parsed.value, dict)
     if key in {'RTCT', 'RTCS'}:
         return True  # Parser validates complete shape and range.
@@ -93,8 +91,26 @@ class Broker:
         if self.waiter and not self.waiter.done():
             self.waiter.set_result(('uncertain', reason, None))
 
+    def write_restriction(self, command):
+        if not command.startswith('SET+'):
+            return None
+        if command.startswith('SET+OPER='):
+            if not (getattr(self.hub, 'requires_verification', False) and self.hub.state.connection.verified
+                    and self.hub.state.profile.operation_supported and self.hub.protocol
+                    and 'txn_oper' in self.hub.protocol['caps']):
+                return 'Operation requires a verified controller with correlated operation support.'
+            if command == 'SET+OPER=0':
+                return None
+        if self.blocked:
+            return 'Writes paused: read current state and explicitly acknowledge the uncertain outcome.'
+        if command == 'SET+OPER=1' and not self.hub.state.operation_status()['enable_until']:
+            return 'Enable requires fresh inhibited state and ready controller inputs.'
+        return None
+
     def submit(self, text, actor, token=None):
         command = normalize_command(text).text
+        if command.startswith('SET+OPER=') and (token is None or not self.authorize(token)):
+            raise RuntimeError('Operation requires an active operator session.')
         if getattr(self.hub, "requires_verification", False):
             if not self.hub.state.profile.supports_command(command):
                 raise RuntimeError("Command is unavailable on this controller profile.")
@@ -108,8 +124,9 @@ class Broker:
             raise RuntimeError('Serial commands stopped by Disconnect; connect again before submitting commands.')
         if self.queue.full() or len([o for o in self.operations.values() if o['status'] == 'pending']) >= 32:
             raise RuntimeError('Command queue full.')
-        if command.startswith('SET+') and self.blocked:
-            raise RuntimeError('Writes paused: read current state and explicitly acknowledge the uncertain outcome.')
+        restriction = self.write_restriction(command)
+        if restriction:
+            raise RuntimeError(restriction)
         op = dict(id=uuid.uuid4().hex, command=command, actor=actor, status='pending', detail='Queued', generation=self.generation, created_at=time.time(), sent_at=None, reply=None, persistence='not established')
         self.operations[op['id']] = op
         while len(self.operations) > 128:
@@ -205,11 +222,12 @@ class Broker:
                     if token is not None and not self.authorize(token):
                         self.finish(op, 'rejected', 'Session expired, revoked or no longer authorized before sending.')
                         continue
-                    if op['command'].startswith('SET+') and self.blocked:
-                        self.finish(op, 'rejected', 'Writes paused after uncertain outcome.')
+                    restriction = self.write_restriction(op['command'])
+                    if restriction:
+                        self.finish(op, 'rejected', restriction)
                         continue
-                    wire = normalize_command(op['command']).wire_text()
-                    if op['command'].startswith(('SET+RTCT=', 'SET+CAPA=', 'SET+PSOC=', 'SET+SDIR=', 'SET+PCFG=')) and getattr(self.hub, 'requires_verification', False):
+                    key = op['command'][4:].partition('=')[0]
+                    if op['command'].startswith('SET+') and key in WRITE_CAPS and getattr(self.hub, 'requires_verification', False):
                         key, value = op['command'][4:].split('=')
                         protocol = self.hub.protocol
                         if not protocol or key not in WRITE_CAPS or WRITE_CAPS[key] not in protocol['caps'] or protocol['last'] >= 0xffffffffffffffff:
@@ -220,6 +238,12 @@ class Broker:
                         op['_transaction'] = transaction
                         op['transaction'] = dict(transaction)
                         wire = f"SET+TXN1={transaction['boot']},{transaction['id']},{key},{value}\r\n".encode()
+                    else:
+                        wire = normalize_command(op['command']).wire_text()
+                    if key in {'OPER', 'SDIR', 'PCFG', 'CAPA'} and op['command'].startswith('SET+') and self.hub.state.profile.operation_supported:
+                        self.hub.state.forget('OPER', 'C2DG')
+                        self.observed.pop('OPER', None)
+                        self.observed.pop('C2DG', None)
                     self.current = op
                     self.waiter = asyncio.get_running_loop().create_future()
                     op['sent_at'] = time.time()
@@ -240,7 +264,7 @@ class Broker:
                         op.pop('scopes', None)
                         op['persistence'] = 'not established'
                     self.finish(op, status, detail, reply)
-                    if op['command'].startswith('SET+') and status in {'confirmed', 'rejected'}:
+                    if op['command'].startswith('SET+') and not self.blocked and status in {'confirmed', 'rejected'}:
                         self.store.metadata('write-quarantine', '0')
                     await self.hub.broadcast()
             except asyncio.CancelledError:
@@ -257,6 +281,12 @@ class Broker:
         now = time.monotonic()
         required = self.hub.state.profile.reconcile_keys
         recent = all(key in self.observed and 0 <= now - self.observed[key] <= RECONCILE_MAX_AGE for key in required)
+        if self.hub.state.profile.operation_reads:
+            state = self.hub.state.operation_status()
+            if self.hub.state.profile.operation_supported and state['permission'] is None:
+                recent = False
+            if self.hub.state.profile.can2_diagnostics_supported and state['can2'] is None:
+                recent = False
         if getattr(self.hub, "requires_verification", False) and not self.hub.state.connection.verified or not self.accepting or not self.hub.state.connection.connected or self.current or not self.queue.empty() or not recent:
             raise RuntimeError('Wait for fresh ' + '/'.join(required) + ' observations from the last 60 seconds before acknowledging.')
         self.blocked = False

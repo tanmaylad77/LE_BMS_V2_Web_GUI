@@ -183,7 +183,19 @@ def parse_telemetry_line(line: str) -> ParsedLine:
 
     if key == "BOOT":
         parsed_value = _parse_boot(value)
-    elif key == "SDIR":
+    elif key == "C2DG":
+        limits = {"init": 1, "batch": 1, "zero": 1, "mode": 255, "eflg": 255, "tec": 255,
+                  "rec": 255, "txctrl": 255, "intf": 255, "driver": 255, "errors": 0xffffffff}
+        parsed_value = {}
+        for part in value.split(","):
+            name, _, token = part.partition("=")
+            if (name not in limits or name in parsed_value or not re.fullmatch(r"0|[1-9][0-9]{0,9}", token)
+                    or int(token) > limits[name]):
+                return ParsedLine(raw=raw, level="warning", key=key)
+            parsed_value[name] = int(token)
+        if parsed_value.keys() != limits.keys():
+            return ParsedLine(raw=raw, level="warning", key=key)
+    elif key in {"SDIR", "OPER"}:
         if value not in {"0", "1"}:
             return ParsedLine(raw=raw, level="warning", key=key)
         parsed_value = int(value)

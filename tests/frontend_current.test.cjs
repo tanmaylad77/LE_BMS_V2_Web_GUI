@@ -780,3 +780,48 @@ test('settings fault persists visibly and never labels current fresh or SoC trus
   view.run(data,'refreshAgeChips()');
   assert.match(view.elements.get('svalChip').textContent,/Untrusted/);
 });
+
+test('operating permission, CAN batches and controls expire independently of the operator session', () => {
+  const view = dashboard(), data = v1Snapshot();
+  const now = Date.parse(data.updated_at.SOUR), advance = clock(view, now);
+  data.profile.features.operation = data.profile.features.can2_diagnostics = true;
+  data.telemetry.CCLA = data.telemetry.DCLA = 0;
+  data.updated_at.CCLA = data.updated_at.DCLA = new Date(now).toISOString();
+  data.command_control.capabilities.push('txn_oper', 'can2_diag');
+  const until = new Date(now + 6000).toISOString();
+  data.derived.operation = { permission: 0, valid_until: until, enable_until: until,
+    can2: { init: 1, batch: 1, zero: 1, errors: 0 }, can2_valid_until: until };
+  view.run(data, 'state.auth={authenticated:true,role:"viewer"}; render(snapshot)');
+  assert.equal(view.elements.get('CCLA').textContent, '0.00 A');
+  assert.equal(view.elements.get('operationSettings').hidden, false);
+  assert.equal(view.elements.get('operationPermission').textContent, 'Inhibited');
+  assert.equal(view.elements.get('enableOperation').disabled, true);
+  assert.equal(view.elements.get('disableOperation').disabled, true);
+  assert.equal(view.elements.get('canTransmit').textContent, 'Batch transmitted');
+  assert.match(view.elements.get('canRegisters').textContent, /errors=0/);
+  view.run(data, 'state.auth.role="operator"; applyPermissions()');
+  assert.equal(view.elements.get('enableOperation').disabled, false);
+  data.command_control.writes_paused = true;
+  view.run(data);
+  assert.equal(view.elements.get('enableOperation').disabled, true);
+  assert.equal(view.elements.get('disableOperation').disabled, false);
+  data.derived.operation.permission = 1;
+  data.derived.operation.enable_until = null;
+  data.derived.operation.can2.batch = 0;
+  view.run(data);
+  assert.equal(view.elements.get('operationPermission').textContent, 'Enabled');
+  assert.equal(view.elements.get('canTransmit').textContent, 'Batch unsuccessful');
+  advance(6001);
+  view.run(data, 'refreshAgeChips()');
+  assert.equal(view.elements.get('operationPermission').textContent, 'Unavailable');
+  assert.equal(view.elements.get('canTransmit').textContent, 'Unavailable');
+  assert.equal(view.elements.get('canRegisters').textContent, 'Unavailable');
+  assert.equal(view.elements.get('CCLA').textContent, 'Unavailable');
+  assert.equal(view.elements.get('disableOperation').disabled, false);
+  data.connection.disconnecting = true;
+  view.run(data);
+  assert.equal(view.elements.get('disableOperation').disabled, true);
+  view.run(snapshot());
+  assert.equal(view.elements.get('operationSettings').hidden, true);
+  assert.equal(view.elements.get('canDiagnostics').hidden, true);
+});

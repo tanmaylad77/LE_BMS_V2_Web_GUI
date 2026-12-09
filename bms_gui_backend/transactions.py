@@ -2,7 +2,7 @@
 import re
 from .profiles import negotiated_profile
 
-WRITE_CAPS = {'RTCT': 'txn_rtct', 'CAPA': 'txn_capa', 'PSOC': 'txn_psoc', 'SDIR': 'txn_sdir', 'PCFG': 'txn_pcfg'}
+WRITE_CAPS = {'RTCT': 'txn_rtct', 'CAPA': 'txn_capa', 'PSOC': 'txn_psoc', 'SDIR': 'txn_sdir', 'PCFG': 'txn_pcfg', 'OPER': 'txn_oper'}
 
 
 def fields(line, prefix, names):
@@ -44,6 +44,12 @@ def parse_ack(line, transaction):
         return None
     if data['status'] not in {'applied', 'partial', 'rejected', 'uncertain'} or data['ram'] not in {'verified', 'unverified', 'unchanged', 'na'} or data['rtc'] not in {'verified', 'unverified', 'na'} or data['nvs'] not in {'verified', 'unverified', 'na'} or not re.fullmatch('[a-zA-Z0-9_.|-]{1,96}', data['reason']):
         return None
+    if data['key'] == 'OPER':
+        if data['rtc'] != 'na' or data['nvs'] != 'na' or data['value'] != requested:
+            return None
+        if data['status'] == 'applied':
+            return data if data['ram'] == 'verified' and data['reason'] == 'ok' else None
+        return data if data['status'] == 'rejected' and data['ram'] == 'unchanged' else None
     if data['key'] == 'RTCT':
         if data['status'] == 'partial' or data['status'] == 'uncertain' and data['rtc'] != 'unverified' or data['ram'] != 'na' or data['nvs'] != 'na' or data['status'] == 'applied' and data['rtc'] != 'verified':
             return None
