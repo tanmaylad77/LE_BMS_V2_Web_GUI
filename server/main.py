@@ -298,7 +298,11 @@ def create_app(settings=None):
                 return JSONResponse({'detail': 'JSON required.'}, status_code=415)
         response = await call_next(request)
         response.headers['X-Content-Type-Options'] = 'nosniff'
-        response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        styles = "'self'"
+        if request.url.path == '/static/loup-energy.svg' and response.headers.get('content-type', '').split(';')[0] == 'image/svg+xml':
+            # Exact dark-tab media rule in the favicon. Other styles and responses use the default policy.
+            styles += " 'sha256-JIfvc6fRhiguR8A0jmVSbNwBlOeXU8n2JcoJ2rT50dQ='"
+        response.headers['Content-Security-Policy'] = f"default-src 'self'; script-src 'self'; style-src {styles}; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         response.headers['Referrer-Policy'] = 'same-origin'
         if request.url.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store'

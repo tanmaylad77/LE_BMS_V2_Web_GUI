@@ -1,5 +1,8 @@
 import asyncio
+import base64
+import hashlib
 import time
+from xml.etree import ElementTree
 from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +13,22 @@ from bms_gui_backend.broker import Broker
 from bms_gui_backend.state import BmsState
 
 PASSWORD = 'test passphrase only'
+
+
+def test_favicon_style_hash_is_scoped_to_the_served_svg(secured):
+    _, client = secured
+    page = client.get('/')
+    icon = client.get('/static/loup-energy.svg')
+    assert icon.status_code == 200 and icon.headers['content-type'].startswith('image/svg+xml')
+    rule, = ElementTree.fromstring(icon.content).findall('{http://www.w3.org/2000/svg}style')
+    assert 'prefers-color-scheme: dark' in rule.text
+    digest = base64.b64encode(hashlib.sha256(rule.text.encode()).digest()).decode()
+    default = page.headers['content-security-policy']
+    assert "style-src 'self';" in default and 'unsafe-inline' not in default and 'sha256-' not in default
+    assert icon.headers['content-security-policy'] == default.replace("style-src 'self';", f"style-src 'self' 'sha256-{digest}';")
+    for path in ('/static/app.js', '/static/styles.css', '/api/auth'):
+        assert client.get(path).headers['content-security-policy'] == default
+
 
 def login(client, role='operator'):
     auth = client.get('/api/auth').json()
