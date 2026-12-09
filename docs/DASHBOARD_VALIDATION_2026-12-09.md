@@ -43,4 +43,6 @@ GUI revision `666d12a` was deployed to Windows with a dashboard-only restart. Th
 
 All 14 read-only deployment checks passed. Across 50 authenticated WebSocket snapshots in 36 seconds, all 16 cells and Shunt 4 stayed fresh. Operating permission stayed enabled, charge and discharge limits held at 200 A and 250 A, and the CAN error count stayed at zero. The controller reported the same protection settings at revision 2 and the configured 10 °C Victron temperature. Writes remained available. The deployment involved no settings writes or firmware flash.
 
+Replaying all 50 saved snapshots through the deployed render functions in the mocked DOM showed Shunt 4 live at +0.350 A, the other seven channels unavailable, a fresh current badge, pack current of 0.35 A and the configured 10 °C value. The replay used each snapshot’s server observation time.
+
 The final rolling log had aged out the identity handshake. Checking the retained first post-restart WebSocket handshake confirmed the same controller and firmware boot identity. This corrected the observer’s initial boot comparison. Browser visual inspection was unavailable during this deployment.
