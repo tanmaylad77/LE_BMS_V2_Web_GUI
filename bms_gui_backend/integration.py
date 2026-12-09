@@ -44,7 +44,14 @@ def integration_snapshot(state, now=None):
         selected = source.get('shunt')
         current_valid = current_valid and source.get('cfresh') is True and type(selected) is int and 0 <= selected < len(channels) and channels[selected]['quality']=='fresh'
     soc_valid = source_known and recent('PSOC',6) and number(values.get('PSOC')) and 0 <= values['PSOC'] <= 100
-    trusted = bool(soc_valid and fault_ok and (not source or source.get('commissioned') is True) and recent('SVAL',6) and values.get('SVAL') is True and (not source or source.get('soc') in {'runtime_estimate','cumulative'}))
+    if raw:
+        # A legacy counter can have a valid anchor while both operating limits remain inhibited.
+        source_trusted = (source is not None and source.get('soc') == 'runtime_estimate'
+                          and (state.profile.legacy_counting or source.get('commissioned') is True)
+                          and source.get('cfresh') is True and type(source.get('shunt')) is int)
+    else:
+        source_trusted = source is None or (source.get('commissioned') is True and source.get('soc') == 'cumulative')
+    trusted = bool(soc_valid and fault_ok and source_trusted and recent('SVAL', 6) and values.get('SVAL') is True)
     return {
         'schema_version':1, 'observed_at':now.isoformat(), 'connected_verified':bool(connected),
         'current_source':state.profile.current_source, 'temperature_source':state.profile.temperature_source,

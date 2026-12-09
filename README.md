@@ -103,7 +103,10 @@ Anchoring SoC sets its trusted state in the controller when actually applied.
 features, source quality and host checks. Unsupported V1 RTC/capture operations
 are hidden and rejected; startup/recovery require only supported observations.
 Debug identifies the V1 current source as a legacy shunt. A measurement-only
-reader can report fresh current with charge integration disabled. Real temperature channels stay unavailable/external. A negotiated
+reader can report fresh current with charge integration disabled. V1 firmware
+that advertises `legacy_counting` and `txn_psoc` also supports an explicit SoC
+anchor. A continuous anchored count appears as **Runtime estimate** while the
+controller may still inhibit both operating limits. Real temperature channels stay unavailable/external. A negotiated
 Victron 10°C default is separately labelled configured/unmeasured.
 
 Pack configuration uses integer cell Ah, 16 series and parallel count; only

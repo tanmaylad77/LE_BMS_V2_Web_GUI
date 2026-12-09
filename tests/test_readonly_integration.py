@@ -54,7 +54,8 @@ def test_integration_never_exports_held_or_unverified_current_as_live():
     fresh=integration_snapshot(state,now)
     assert fresh['channels'][1]['value_a']==-1.23 and fresh['current']['value_a']==-1.23
     assert fresh['soc']['quality']=='runtime_estimate'
-    state.telemetry['SOUR']['commissioned'] = False
+    state.telemetry['SOUR'].update(commissioned=False, soc='untrusted')
+    state.telemetry['SVAL'] = False
     measurement_only = integration_snapshot(state, now)
     assert measurement_only['current']['value_a'] == -1.23
     assert measurement_only['channels'][1]['quality'] == 'fresh'
@@ -65,6 +66,58 @@ def test_integration_never_exports_held_or_unverified_current_as_live():
     state.connection.verified=False
     assert integration_snapshot(state,now)['current']['value_a'] is None
     assert not integration_snapshot(state,now)['soc']['trusted']
+
+
+def test_uncommissioned_counting_v1_reports_only_fresh_controller_anchors(secured):
+    from datetime import datetime, timezone, timedelta
+    from bms_gui_backend.profiles import negotiated_profile
+    from bms_gui_backend.telemetry_parser import parse_telemetry_line
+
+    app, client = secured
+    state = app.state.hub.state
+    caps = {'source_status', 'voltage_bmic', 'current_legacy', 'temperature_external', 'legacy_counting', 'txn_psoc'}
+    model = 'LE_BMS_A_V1_Central'
+    state.profile = negotiated_profile(model, caps)
+    state.connection.connected = state.connection.verified = True
+    source = ('OK+SOUR=profile=v1,voltage=bq76972,current=legacy_raw,temperature=external,rtc=unsupported,'
+              'soc=runtime_estimate,commissioned=0,shunt=3,cfresh=1,vfresh=1,settings_fault=0,can2=0')
+    token = app.state.store.create_reader('soc-test')
+
+    def report(line):
+        state.apply(parse_telemetry_line(line))
+
+    def estimate():
+        result = client.get('/api/state', headers={'Authorization': 'Bearer ' + token})
+        assert result.status_code == 200
+        return result.json()['derived']['integration']
+
+    report(source)
+    report('OK+SVAL=1')
+    for wire, percent in ((0, 0), (5234, 52.34), (10000, 100)):
+        report(f'OK+PSOC={wire}')
+        data = estimate()
+        assert data['commissioned'] is False
+        assert data['soc']['value_percent'] == percent
+        assert data['soc']['quality'] == 'runtime_estimate' and data['soc']['trusted'] is True
+    for invalid in ('OK+SVAL=0', 'OK+SVAL=invalid', source.replace('soc=runtime_estimate', 'soc=untrusted'),
+                    source.replace('settings_fault=0', 'settings_fault=1'), source.replace('cfresh=1', 'cfresh=0'),
+                    source.replace('cfresh=1', 'cfresh=invalid'), source.replace('shunt=3', 'shunt=unknown')):
+        report(invalid)
+        assert estimate()['soc']['trusted'] is False
+        report('OK+SVAL=1')
+        report(source)
+    for key in ('SOUR', 'SVAL', 'PSOC'):
+        receipt = state.updated_at[key]
+        state.updated_at[key] = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+        assert estimate()['soc']['trusted'] is False
+        state.updated_at[key] = receipt
+    for wire in (-1, 10001):
+        report(f'OK+PSOC={wire}')
+        assert estimate()['soc']['value_percent'] is None
+    report('OK+PSOC=10000')
+    for missing in ('legacy_counting', 'txn_psoc'):
+        state.profile = negotiated_profile(model, caps - {missing})
+        assert estimate()['soc']['quality'] == 'untrusted'
 
 
 @pytest.mark.parametrize('scenario', ['stale_vfresh','false_cfresh','future_receipt','missing_ipck','reconnect','disconnecting'])

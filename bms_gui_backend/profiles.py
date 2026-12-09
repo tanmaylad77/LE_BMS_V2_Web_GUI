@@ -13,6 +13,7 @@ class FirmwareProfile:
     allowed_commands: tuple[str, ...]
     victron_temperature_default_c: int | None = None
     experimental: bool = False
+    legacy_counting: bool = False
     direction_supported: bool = False
     pack_config_supported: bool = False
     source_status_supported: bool = False
@@ -137,5 +138,13 @@ def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
     if model == CENTRAL_V2_PROFILE.name:
         return replace(CENTRAL_V2_PROFILE, source_status_supported="source_status" in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
     if model == CENTRAL_V1_PROFILE.name and {"source_status", "voltage_bmic", "current_legacy", "temperature_external"}.issubset(caps):
-        return replace(CENTRAL_V1_PROFILE, victron_temperature_default_c=10 if "victron_temp_default_10c" in caps else None, experimental="experimental" in caps, rtc_supported="txn_rtct" in caps and "rtc_unsupported" not in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
+        return replace(
+            CENTRAL_V1_PROFILE,
+            legacy_counting={"legacy_counting", "txn_psoc"}.issubset(caps),
+            victron_temperature_default_c=10 if "victron_temp_default_10c" in caps else None,
+            experimental="experimental" in caps,
+            rtc_supported="txn_rtct" in caps and "rtc_unsupported" not in caps,
+            direction_supported="txn_sdir" in caps,
+            pack_config_supported="txn_pcfg" in caps,
+        )
     return None

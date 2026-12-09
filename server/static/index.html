@@ -266,7 +266,7 @@
                     <label>State of charge (%)<input id="socInput" type="number" min="0" max="100" step="0.01" required /></label>
                     <button type="submit">Anchor SoC</button>
                   </form>
-                  <p id="anchorNote" class="muted">Anchoring sets the trusted SoC to the entered value.</p>
+                  <p id="anchorNote" class="muted">Enter the starting charge estimate from 0 to 100%.</p>
                   <div class="button-grid">
                     <button data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
                     <button data-command="GET+PSOC" type="button" class="secondary">Read SoC</button>
@@ -312,6 +312,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=22"></script>
+    <script src="/static/app.js?v=23"></script>
   </body>
 </html>

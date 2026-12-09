@@ -90,11 +90,15 @@ class BmsState:
             self.updated_at["BCAP"] = at
             return True
 
+        if parsed.key == "SOUR" and (parsed.level != "ok" or not self.profile.matches_source(parsed.value)):
+            if self.profile.legacy_counting:
+                # An unusable source report cannot continue to certify an anchored estimate.
+                self.telemetry.pop("SOUR", None)
+                self.updated_at.pop("SOUR", None)
+            return False
         if parsed.level != "ok" or not parsed.key:
             return False
 
-        if parsed.key == "SOUR" and not self.profile.matches_source(parsed.value):
-            return False
         if parsed.key in {"TEMP", "TCHT", "TCLT", "TCHN", "TCLN"} and self.profile.temperature_source == "external":
             return False
         if parsed.key in {"BCAP", "BORD", "BDBG", "BCLR"} and not self.profile.capture_supported:

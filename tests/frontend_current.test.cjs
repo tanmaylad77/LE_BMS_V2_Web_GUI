@@ -647,7 +647,8 @@ test('selected fresh current remains visible with inhibited limits and expires o
   data.telemetry.SVAL = false;
   data.derived.integration = {
     connected_verified:true, observed_at:new Date(now).toISOString(),
-    current:{quality:"fresh", value_a:-1.23, valid_until:new Date(now + 1000).toISOString()}
+    current:{quality:"fresh", value_a:-1.23, valid_until:new Date(now + 1000).toISOString()},
+    soc:{quality:"untrusted", trusted:false, value_percent:50, valid_until:new Date(now + 6000).toISOString()}
   };
   view.run(data);
   assert.equal(currentChart(view).values[1], -1.23);
@@ -660,6 +661,30 @@ test('selected fresh current remains visible with inhibited limits and expires o
   advance(1100);
   view.run(data, 'refreshAgeChips()');
   assert.equal(view.elements.get("IPCK").textContent, "Unavailable");
+});
+
+test('V1 anchored estimates render both limits and expire without enabling operation', () => {
+  const view = dashboard(), data = v1Snapshot();
+  const now = Date.parse(data.updated_at.SOUR), advance = clock(view, now);
+  vm.runInContext('state.auth={authenticated:true,role:"operator"}', view.context);
+  data.telemetry.SOUR.commissioned = false;
+  data.command_control.capabilities.push('legacy_counting');
+  data.derived.integration = {connected_verified:true, observed_at:new Date(now).toISOString(),
+    soc:{quality:'runtime_estimate', trusted:true, valid_until:new Date(now + 5000).toISOString()}};
+  for (const [percent, text] of [[0, '0.00 %'], [100, '100 %']]) {
+    data.derived.integration.soc.value_percent = percent;
+    view.run(data);
+    assert.equal(view.elements.get('PSOC_RING').textContent, text);
+    assert.equal(view.elements.get('socValue').textContent, text);
+    assert.equal(view.elements.get('socRing').style['--soc-fill'], percent + '%');
+    assert.equal(view.elements.get('svalChip').textContent, 'Runtime estimate');
+    assert.match(view.elements.get('sourceStatus').textContent, /inhibited/);
+    assert.equal(view.elements.get('socForm').hidden, false);
+  }
+  advance(5000);
+  view.run(data, 'refreshAgeChips()');
+  assert.equal(view.elements.get('svalChip').textContent, 'Unavailable');
+  assert.equal(view.elements.get('PSOC_RING').textContent, '--');
 });
 
 test('measurement-only profile omits charge anchor action and guidance', () => {

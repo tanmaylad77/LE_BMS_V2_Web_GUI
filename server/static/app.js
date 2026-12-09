@@ -161,14 +161,29 @@ function renderProfile(snapshot) {
   $("primaryCurrentHeading").textContent = raw ? "Current" : "Cumulative current";
   $("instantCurrentHeading").hidden = raw;
   $("currentNote").textContent = "Held values show the last valid reading and its age.";
+  const telemetry = snapshot.telemetry || {};
+  let percent = Number.isFinite(telemetry.PSOC) ? Math.max(0, Math.min(100, telemetry.PSOC)) : null;
+  let label = typeof telemetry.SVAL !== "boolean" ? "--" : telemetry.SVAL ? "Trusted" : "Untrusted";
+  let color = label === "Trusted" ? "var(--good)" : label === "Untrusted" ? "var(--warn)" : "var(--muted)";
   if (raw) {
-    $("svalChip").textContent = !source ? "Unknown" : source.settings_fault !== false || !source.commissioned ? "Untrusted" : source.soc === "runtime_estimate" ? "Runtime estimate" : "Untrusted";
-    $("svalChip").style.color = source?.soc === "runtime_estimate" ? "var(--warn)" : "var(--muted)";
+    const integration = snapshot.derived?.integration;
+    const estimate = integration?.soc;
+    const now = Date.now();
+    const available = integration?.connected_verified === true && Date.parse(integration.observed_at) <= now &&
+      now < Date.parse(estimate?.valid_until) && Number.isFinite(estimate?.value_percent) &&
+      estimate.value_percent >= 0 && estimate.value_percent <= 100;
+    percent = available ? estimate.value_percent : null;
+    label = !available ? "Unavailable" : estimate.trusted && estimate.quality === "runtime_estimate" ? "Runtime estimate" : "Untrusted";
+    color = available ? "var(--warn)" : "var(--muted)";
   }
   if (features.source_status && (!source || source.settings_fault !== false)) {
-    $("svalChip").textContent = fault === true ? "Untrusted · settings fault" : "Unknown settings health";
-    $("svalChip").style.color = "var(--warn)";
+    label = fault === true ? "Untrusted · settings fault" : "Unknown settings health";
+    color = "var(--warn)";
   }
+  $("svalChip").textContent = label;
+  $("svalChip").style.color = color;
+  $("PSOC_RING").textContent = $("socValue").textContent = formatValue(raw ? percent : telemetry.PSOC, "%");
+  $("socRing").style.setProperty("--soc-fill", `${percent ?? 0}%`);
   const limitStatus = fault === true ? "Settings fault · Charge and discharge inhibited" :
     !source ? "Controller status unavailable" : source.settings_fault !== false ? "Settings status unavailable" :
     !source.commissioned ? "Charge and discharge inhibited" : "";
@@ -373,18 +388,6 @@ function render(snapshot) {
   $("lastLine").textContent = `Last line: ${formatTime(connection.last_line_at)}`;
   $("rxChip").textContent = formatTime(connection.last_line_at);
   $("bootChip").textContent = formatBoot(telemetry.BOOT);
-  const trustKnown = typeof telemetry.SVAL === "boolean";
-  $("svalChip").textContent = !trustKnown ? "--" : telemetry.SVAL ? "Trusted" : "Untrusted";
-  if (controllerFeatures(snapshot).current_source === "legacy_raw_host") {
-    const source = sourceStatus(snapshot);
-    $("svalChip").textContent = !source ? "Unknown" : source.settings_fault !== false || !source.commissioned ? "Untrusted" : source.soc === "runtime_estimate" ? "Runtime estimate" : "Untrusted";
-  }
-  $("svalChip").style.color = !trustKnown ? "var(--muted)" : telemetry.SVAL ? "var(--good)" : "var(--warn)";
-  if (controllerFeatures(snapshot).current_source === "legacy_raw_host") $("svalChip").style.color = sourceStatus(snapshot)?.soc === "runtime_estimate" ? "var(--warn)" : "var(--muted)";
-  if (snapshot.derived?.integration?.settings_fault === true || controllerFeatures(snapshot).source_status && sourceStatus(snapshot)?.settings_fault !== false) {
-    $("svalChip").textContent = sourceStatus(snapshot)?.settings_fault === true || snapshot.derived?.integration?.settings_fault === true ? "Untrusted · settings fault" : "Unknown settings health";
-    $("svalChip").style.color = "var(--warn)";
-  }
   $("infoChip").textContent = connection.disconnecting ? "Disconnecting" : !connection.connected ? "Disconnected" :
     connection.verified === true ? "Verified" :
     "Controller unverified · read-only";
@@ -392,9 +395,6 @@ function render(snapshot) {
   for (const key of ["VPCK", "RCAP", "VCLV", "VCHV", "DCLA", "CCLA", "STAT"]) {
     $(key).textContent = formatValue(telemetry[key], units[key]);
   }
-  $("PSOC_RING").textContent = formatValue(telemetry.PSOC, "%");
-  const soc = Number.isFinite(telemetry.PSOC) ? Math.max(0, Math.min(100, telemetry.PSOC)) : 0;
-  $("socRing").style.setProperty("--soc-fill", `${soc}%`);
   for (const key of ["VCLN", "VCHN", "TCLN", "TCHN"]) {
     $(key).textContent = telemetry[key] ?? "--";
   }
@@ -421,7 +421,6 @@ function render(snapshot) {
   renderRtc(snapshot);
   renderCurrent(snapshot);
   $("capacityValue").textContent = formatValue(telemetry.CAPA, "Ah");
-  $("socValue").textContent = formatValue(telemetry.PSOC, "%");
   $("currentDebug").textContent = telemetry.CDBG ? JSON.stringify(telemetry.CDBG, null, 2) : "No diagnostic data";
   renderCharts(telemetry, derived.cells || [], updatedAt);
   renderLog(snapshot.raw_log || []);
