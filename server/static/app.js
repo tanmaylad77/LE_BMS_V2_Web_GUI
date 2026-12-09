@@ -416,16 +416,8 @@ function render(snapshot) {
   for (const error of [state.connectionError, state.portsError]) if (error) $("portStatus").textContent += ` · ${error}`;
   $("lastLine").textContent = `Last line: ${formatTime(connection.last_line_at)}`;
   $("bootChip").textContent = formatBoot(telemetry.BOOT);
-  for (const key of ["VPCK", "RCAP", "VCLV", "VCHV", "STAT"]) {
+  for (const key of ["VPCK", "RCAP", "STAT"]) {
     $(key).textContent = formatValue(telemetry[key], units[key]);
-  }
-  for (const key of ["VCLN", "VCHN", "TCLN", "TCHN"]) {
-    $(key).textContent = telemetry[key] ?? "--";
-  }
-  const validCells = (derived.cells || []).some(cell => !cell.stale && Number.isInteger(cell.millivolts) && cell.millivolts >= 500 && cell.millivolts <= 5000);
-  if (!validCells) {
-    for (const key of ["VCLV", "VCHV"]) $(key).textContent = "Unavailable";
-    for (const key of ["VCLN", "VCHN"]) $(key).textContent = "--";
   }
   // Current Central emits placeholder temperature extrema without a validity contract.
   for (const key of ["TCLT", "TCHT"]) $(key).textContent = "Unavailable";
@@ -452,7 +444,18 @@ function render(snapshot) {
   applyPermissions();
 }
 
+function redrawPageCharts() {
+  const snapshot = state.latest;
+  if (!snapshot) return;
+  if (state.activePage === "settings") renderProtection(snapshot);
+  if (state.activePage === "dashboard" || state.activePage === "temperature") {
+    renderCharts(snapshot.telemetry || {}, snapshot.derived?.cells || [], snapshot.updated_at || {});
+    if (state.activePage === "dashboard") renderCurrent(snapshot);
+  }
+}
+
 function setupPageNavigation() {
+  window.addEventListener("resize", redrawPageCharts);
   for (const button of document.querySelectorAll("[data-page-target]")) {
     button.addEventListener("click", () => {
       const page = button.dataset.pageTarget;
@@ -466,11 +469,7 @@ function setupPageNavigation() {
       for (const pageEl of document.querySelectorAll(".page")) {
         pageEl.classList.toggle("active", pageEl.id === `page-${page}`);
       }
-      if (["dashboard", "temperature"].includes(page) && state.latest) {
-        const telemetry = state.latest.telemetry || {};
-        renderCharts(telemetry, state.latest.derived?.cells || [], state.latest.updated_at || {});
-        renderCurrent(state.latest);
-      }
+      redrawPageCharts();
     });
   }
 }
@@ -515,14 +514,15 @@ function renderCharts(telemetry, cells, updatedAt = {}) {
 }
 
 function renderCellExtremes(cells) {
-  const valid = cells.filter((cell) => !cell.stale && Number.isInteger(cell.millivolts) && cell.millivolts > 0);
-  if (!valid.length) {
-    $("cellExtremes").textContent = "No valid cell voltages";
-    return;
+  const valid = cells.filter(cell => cell.stale === false && Number.isInteger(cell.index) && cell.index >= 1 && cell.index <= 16 &&
+    Number.isInteger(cell.millivolts) && cell.millivolts >= 500 && cell.millivolts <= 5000);
+  const min = valid.reduce((best, cell) => !best || cell.millivolts < best.millivolts ? cell : best, null);
+  const max = valid.reduce((best, cell) => !best || cell.millivolts > best.millivolts ? cell : best, null);
+  for (const [cell, voltageId, numberId] of [[min, "VCLV", "VCLN"], [max, "VCHV", "VCHN"]]) {
+    $(voltageId).textContent = cell ? (cell.millivolts / 1000).toFixed(3) + " V" : "Unavailable";
+    $(numberId).textContent = cell ? "C" + cell.index : "--";
   }
-  const min = valid.reduce((a, b) => (a.millivolts <= b.millivolts ? a : b));
-  const max = valid.reduce((a, b) => (a.millivolts >= b.millivolts ? a : b));
-  $("cellExtremes").textContent = `Min C${min.index} ${min.millivolts} mV | Max C${max.index} ${max.millivolts} mV`;
+  $("cellExtremes").textContent = min ? `Min C${min.index} ${min.millivolts} mV | Max C${max.index} ${max.millivolts} mV` : "No valid cell voltages";
 }
 
 function markVoltageFreshness(updatedAt, values) {
@@ -599,7 +599,8 @@ function drawBarChart(canvas, values, options) {
   const plotH = height - pad.top - pad.bottom;
   const min = options.min;
   const max = options.max;
-  const showEvery = options.count > 12 && plotW < 760 ? 2 : 1;
+  const showEvery = Math.max(1, Math.ceil(options.count * 24 / plotW));
+  const valueLabelEvery = Math.max(1, Math.ceil(options.count * 41 / plotW));
 
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = css("--panel");
@@ -669,7 +670,7 @@ function drawBarChart(canvas, values, options) {
     }
     ctx.fillStyle = css(held ? "--muted" : "--chart-blue");
     ctx.font = "12px Segoe UI, Arial, sans-serif";
-    ctx.fillText(value.toFixed(options.decimals), x + barW / 2, Math.min(y, baseY) - 18);
+    if (i % valueLabelEvery === 0) ctx.fillText(value.toFixed(options.decimals), x + barW / 2, Math.min(y, baseY) - 18);
     if (held) ctx.fillText("held", x + barW / 2, Math.min(y, baseY) - 32);
   }
 
@@ -1380,15 +1381,17 @@ function renderShuntPlot(readings, stream) {
       value.toFixed(3) + " A · " + (held ? "held · " + heldCurrentAge(row[stream + "At"]) : "live");
     return {value, held, status};
   });
-  const signature = JSON.stringify([stream, rows]);
+  const width = svg.clientWidth || 480;
+  const signature = JSON.stringify([width, stream, rows]);
   if (svg.dataset.signature === signature) return;
   svg.dataset.signature = signature;
   svg.replaceChildren();
   const name = stream === "raw" ? "Shunt current" : stream === "instant" ? "Instantaneous current" : "Cumulative current";
   svg.setAttribute("aria-label", name + ". " + rows.map((r, i) => "Shunt " + (i + 1) + ", " + r.status).join(". ") + ".");
-  const zero = 119, half = 65, left = 43, right = 468;
+  svg.setAttribute("viewBox", `0 0 ${width} 260`);
+  const zero = 119, half = 65, left = 38, right = width - 8;
   const extent = Math.max(1, ...rows.map(r => Math.abs(r.value || 0)));
-  const text = (value,x,y,anchor="middle") => svgPart(svg,"text",{x,y,"text-anchor":anchor,"font-size":14},value);
+  const text = (value,x,y,anchor="middle") => svgPart(svg,"text",{x,y,"text-anchor":anchor,"font-size":12},value);
   text("Current (A)",4,16,"start");
   for (const tick of [-1, 0, 1]) {
     const y = zero - tick * half;
@@ -1407,8 +1410,9 @@ function renderShuntPlot(readings, stream) {
       class:held ? "held-mark" : "live-mark"});
     svgPart(svg, "rect", {x:x-9,y:y-2,width:18,height:4,class:held ? "held-mark" : "live-mark"});
     const label = text(String(Number(value.toFixed(3))),x,value < 0 ? y+16 : y-7);
-    if (label.textContent.length > 5) {
-      label.setAttribute("textLength", 46);
+    const slot = (right-left)/rows.length;
+    if (label.textContent.length * 7 > slot-2) {
+      label.setAttribute("textLength", slot-2);
       label.setAttribute("lengthAdjust", "spacingAndGlyphs");
     }
     if (held) text("held",x,value < 0 ? y-7 : y+16);
@@ -1516,11 +1520,12 @@ function voltageLimitsAt(mv, p) {
 
 function renderLimitPreview(params) {
   const svg = $("limitChart");
-  const signature = JSON.stringify(params);
+  svg.toggleAttribute("hidden", !params);
+  const width = svg.clientWidth || 450;
+  const signature = JSON.stringify([width, params]);
   if (svg.dataset.signature === signature) return;
   svg.dataset.signature = signature;
   svg.replaceChildren();
-  svg.toggleAttribute("hidden", !params);
   $("curveZones").hidden = !params;
   $("limitChartStatus").textContent = params
     ? "After a cutoff, that direction stays at 0 A until its recovery voltage. Actual limits also depend on controller status."
@@ -1532,17 +1537,20 @@ function renderLimitPreview(params) {
   $("normalZone").textContent = range(p.slcv, p.shcv);
   $("chargeZone").textContent = range(p.shcv, p.chcv);
   const max = Math.max(p.cnam, p.dnam);
-  const left = 42, right = 434, top = 53, bottom = 172;
+  svg.setAttribute("viewBox", `0 0 ${width} 172`);
+  const left = 38, right = width - 12, top = 44, bottom = 132;
   const x = mv => left + (mv - p.clcv) / (p.chcv - p.clcv) * (right-left);
   const y = amps => bottom - amps / max * (bottom-top);
   const label = (value, x, y, anchor = "middle") => svgPart(svg, "text", {x, y, "text-anchor":anchor, "font-size":12}, value);
   const line = (x1, y1, x2, y2, cls) => svgPart(svg, "line", {x1,y1,x2,y2,class:cls});
   svg.setAttribute("aria-label", `Voltage-only draft limits. Discharge tapers below ${p.slcv/1000} V from ${p.dsam} A to zero at ${p.clcv/1000} V. Charge tapers above ${p.shcv/1000} V from ${p.csam} A to zero at ${p.chcv/1000} V. Normal limits: ${p.cnam} A charge, ${p.dnam} A discharge.`);
-  line(left, 10, left+24, 10, "limit-line charge-line");
-  label("Charge", left+29, 14, "start");
-  line(left+135, 10, left+159, 10, "limit-line discharge-line");
-  label("Discharge", left+164, 14, "start");
-  label("Current (A)", 4, 40, "start");
+  const legendX = [left, left + (right - left)/2];
+  for (const [i, name] of ["Charge", "Discharge"].entries()) {
+    const start = legendX[i];
+    line(start, 10, start+16, 10, "limit-line " + name.toLowerCase() + "-line");
+    label(name, start+21, 14, "start");
+  }
+  label("Current (A)", 4, 33, "start");
   for (const [low, high, cls] of [[p.clcv,p.slcv,"discharge-zone"],[p.slcv,p.shcv,"normal-zone"],[p.shcv,p.chcv,"charge-zone"]]) {
     svgPart(svg, "rect", {x:x(low), y:top, width:x(high)-x(low), height:bottom-top, class:cls, opacity:.12});
   }
@@ -1562,9 +1570,9 @@ function renderLimitPreview(params) {
   for (const mv of [p.clcv,p.slcv,p.shcv,p.chcv]) {
     line(x(mv),bottom,x(mv),bottom+5,"grid-line");
   }
-  label((p.clcv/1000).toFixed(3),left,193,"start");
-  label((p.chcv/1000).toFixed(3),right,193,"end");
-  label("Cell voltage (V)",(left+right)/2,222);
+  label((p.clcv/1000).toFixed(3),left,149,"start");
+  label((p.chcv/1000).toFixed(3),right,149,"end");
+  label("Cell voltage (V)",(left+right)/2,168);
 }
 
 function protectionBaseline(actual) {

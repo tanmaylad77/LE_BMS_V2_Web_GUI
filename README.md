@@ -157,7 +157,7 @@ A 35-second live V1 capture contained 19 distinct shunt receipt times. Of 18 int
 
 **Temperature** displays the heatmap on profiles reporting measured temperatures. The external-temperature V1 profile displays the configured Victron temperature from its advertised capability.
 
-`VFRESH` excludes stale cells from the chart and extrema. Missing, malformed,
+The voltage chart and both extrema rows use one-based cell identifiers, C1 through C16. The summary and rows select the same fresh readings and show voltages to the nearest millivolt. `VFRESH` excludes stale cells from the chart and extrema. Missing, malformed,
 zero, and out-of-range cell values are unavailable. Firmware without `VFRESH`
 can still display valid nonzero `VCEL` values; once the flag is present, an
 invalid or missing flag slot is stale. Malformed current values become

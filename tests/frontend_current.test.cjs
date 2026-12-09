@@ -153,6 +153,26 @@ test('missing or future receipt timestamps do not imply fresh readings', () => {
   }
 });
 
+test('cell detail identifiers and voltages match the fresh chart extrema from C1 through C16', () => {
+  const view = dashboard(), data = snapshot();
+  data.derived.cells = Array.from({length:16}, (_, i) => ({index:i+1, millivolts:3330, stale:false}));
+  data.derived.cells[0].millivolts = 3324;
+  data.derived.cells[15].millivolts = 3337;
+  Object.assign(data.telemetry, {VCLV:3.324, VCLN:0, VCHV:3.337, VCHN:15});
+  view.run(data);
+  const text = id => view.elements.get(id).textContent;
+  assert.equal(text('VCLN'), 'C1'); assert.equal(text('VCLV'), '3.324 V');
+  assert.equal(text('VCHN'), 'C16'); assert.equal(text('VCHV'), '3.337 V');
+  assert.equal(text('cellExtremes'), 'Min C1 3324 mV | Max C16 3337 mV');
+  data.derived.cells[0].stale = data.derived.cells[15].stale = true;
+  data.derived.cells[12].millivolts = 3325;
+  data.derived.cells[6].millivolts = 3336;
+  view.run(data);
+  assert.equal(text('VCLN'), 'C13'); assert.equal(text('VCLV'), '3.325 V');
+  assert.equal(text('VCHN'), 'C7'); assert.equal(text('VCHV'), '3.336 V');
+  assert.equal(text('cellExtremes'), 'Min C13 3325 mV | Max C7 3336 mV');
+});
+
 test('absent cells and firmware temperature placeholders are unavailable', () => {
   const view = dashboard(), data = snapshot();
   Object.assign(data.telemetry, {VCLV:0, VCHV:0, VCLN:0, VCHN:0, TCLT:0, TCHT:0, TCLN:0, TCHN:0});
@@ -1010,4 +1030,23 @@ test('voltage-only preview matches integer tapers, threshold steps, cutoffs and 
   assert.equal(view.elements.get('curveZones').hidden,true);
   view.run(data,'clearAccount()');
   assert.equal(svg.dataset.signature,undefined);
+});
+
+test('chart viewports follow available width without scaling label size on resize', () => {
+  const view = dashboard(), data = settingsSnapshot();
+  view.run(data);
+  const current = view.elements.get('currentChart'), limit = view.elements.get('limitChart');
+  for (const width of [640, 300, 238]) {
+    current.clientWidth = limit.clientWidth = width;
+    view.run(data, 'state.activePage="dashboard"; redrawPageCharts(); state.activePage="settings"; redrawPageCharts();');
+    const discharge = limit.children.find(el => el.tag === 'text' && el.textContent === 'Discharge');
+    assert.ok(Number(discharge.attributes.x) + 64 <= width);
+    assert.equal(current.attributes.viewBox, `0 0 ${width} 260`);
+    assert.equal(limit.attributes.viewBox, `0 0 ${width} 172`);
+    for (const svg of [current,limit]) {
+      const labels = svg.children.filter(el => el.tag === 'text');
+      assert.ok(labels.length > 4);
+      assert.ok(labels.every(el => el.attributes['font-size'] === '12'));
+    }
+  }
 });

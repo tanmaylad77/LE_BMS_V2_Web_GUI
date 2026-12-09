@@ -855,13 +855,18 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 #protectionChanges { padding-left: 20px; }
 #page-settings p:empty { display: none; }
 @media (max-width: 600px) {
-  .page-nav { flex-wrap: wrap; }
+  .pack-hero { gap: 12px; grid-template-rows: auto auto auto; }
+  .soc-meter { margin: 0; }
+  .soc-meter strong { margin: 4px 0 10px; }
   #page-settings .command-form { grid-template-columns: minmax(0, 1fr); }
 }
 
 .dashboard-charts, .protection-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.dashboard-charts { margin-top: 14px; }
-#currentChart, #limitChart { width: 100%; height: auto; display: block; }
+.dashboard-charts { margin-top: 14px; align-items: stretch; }
+.dashboard-charts .panel { align-content: start; }
+#currentChart, #limitChart { width: 100%; min-width: 0; display: block; }
+#currentChart { height: 260px; }
+#limitChart { height: 172px; }
 #currentStreamLabel { display: flex; align-items: center; gap: 10px; font-size: .85rem; }
 .limit-preview { margin: 0; border: 1px solid var(--line); padding: 12px; min-width: 0; }
 .limit-preview figcaption { font-weight: 600; }
@@ -884,3 +889,22 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 .curve-zones dt::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; background: var(--muted); }
 .curve-zones dt:first-of-type::before { background: var(--good); }
 .curve-zones dt:last-of-type::before { background: var(--chart-fill); }
+
+#operationSettings { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 12px 0; border-block: 1px solid var(--line); }
+#operationSettings .split-buttons { grid-column: 2; grid-row: 1 / span 2; }
+#page-settings .current-controls .command-form { margin: 0; }
+#page-settings .settings-columns input, #page-settings .settings-columns select, #page-settings .current-controls button { min-height: 36px; }
+@media (min-width: 881px) {
+  .protection-layout { grid-template-columns: minmax(0, 3fr) minmax(20rem, 2fr); }
+  .curve-zones { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 2px 8px; }
+  .curve-zones dt { grid-row: 1; }
+  .curve-zones dd { grid-row: 2; }
+}
+@media (max-width: 600px) {
+  #operationSettings { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  #operationSettings .split-buttons { grid-column: 1; grid-row: auto; }
+}
+
+@media (max-width: 480px) {
+  .page-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+}
