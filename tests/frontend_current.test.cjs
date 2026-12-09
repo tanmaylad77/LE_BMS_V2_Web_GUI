@@ -653,6 +653,7 @@ test('selected fresh current remains visible with inhibited limits and expires o
   assert.equal(currentChart(view).values[1], -1.23);
   assert.equal(cell(view, 1, 0), "Shunt 2");
   assert.equal(view.elements.get("shuntAddress").textContent, "Shunt 2 (address 1)");
+  assert.equal(view.elements.get("currentSource").textContent, "Legacy shunt");
   assert.equal(view.elements.get("IPCK").textContent, "-1.23 A");
   assert.match(view.elements.get("sourceStatus").textContent, /Charge and discharge inhibited/);
   assert.equal(view.elements.get("svalChip").textContent, "Untrusted");

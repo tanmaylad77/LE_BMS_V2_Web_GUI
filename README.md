@@ -102,8 +102,8 @@ Anchoring SoC sets its trusted state in the controller when actually applied.
 [The V1 implementation report](docs/V1_GUI_2026-12-09.md) describes negotiated
 features, source quality and host checks. Unsupported V1 RTC/capture operations
 are hidden and rejected; startup/recovery require only supported observations.
-Raw-shunt current is labelled Central host integration, never cumulative-node
-telemetry. Real temperature channels stay unavailable/external. A negotiated
+Debug identifies the V1 current source as a legacy shunt. A measurement-only
+reader can report fresh current with charge integration disabled. Real temperature channels stay unavailable/external. A negotiated
 Victron 10°C default is separately labelled configured/unmeasured.
 
 Pack configuration uses integer cell Ah, 16 series and parallel count; only

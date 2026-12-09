@@ -181,7 +181,7 @@ function renderProfile(snapshot) {
   $("shuntDiagnostics").hidden = $("readShuntDiagnostics").hidden = !shuntDebugAvailable;
   $("firmwareVersion").textContent = snapshot.connection?.firmware || "Unavailable";
   $("deviceIdentity").textContent = snapshot.connection?.controller_uid || "Unavailable";
-  $("currentSource").textContent = raw ? "Legacy shunt · Central integration" : "Cumulative shunt";
+  $("currentSource").textContent = raw ? "Legacy shunt" : "Cumulative shunt";
   for (const row of document.querySelectorAll(".reported-source")) row.hidden = !features.source_status;
   for (const element of document.querySelectorAll('.node-summary, .bnode-panel, .order-panel')) element.hidden = !features.capture;
   for (const element of document.querySelectorAll('.rtc-panel')) element.hidden = !features.rtc;
