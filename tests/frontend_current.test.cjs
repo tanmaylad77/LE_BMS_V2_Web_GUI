@@ -704,12 +704,12 @@ test('V1 anchored estimates render both limits and expire without enabling opera
   assert.equal(view.elements.get('PSOC_RING').textContent, '--');
 });
 
-test('measurement-only profile omits charge anchor action and guidance', () => {
+test('measurement-only profile omits the charge anchor action', () => {
   const view = dashboard(), data = v1Snapshot();
   vm.runInContext('state.auth={authenticated:true,role:"operator"}', view.context);
   data.command_control.capabilities = ['id_nonce', 'txn_capa'];
   view.run(data);
-  for (const id of ['socForm', 'anchorNote', 'reanchorNote']) assert.equal(view.elements.get(id).hidden, true);
+  assert.equal(view.elements.get('socForm').hidden, true);
   data.command_control.capabilities.push('txn_psoc');
   view.run(data);
   assert.equal(view.elements.get('socForm').hidden, false);
@@ -1049,4 +1049,58 @@ test('chart viewports follow available width without scaling label size on resiz
       assert.ok(labels.every(el => el.attributes['font-size'] === '12'));
     }
   }
+});
+
+test('port labels use hardware identifiers and preserve selection eligibility', async () => {
+  const view = dashboard();
+  const ports = [
+    {device:'COM1', vid:0x303a, pid:0x1001, serial_number:'test-001'},
+    {device:'COM2', vid:0x303a, pid:0x1001},
+    {device:'COM4', vid:null, pid:null, hwid:'n/a'},
+  ];
+  view.context.fetch = async () => ({ok:true, json:async () => ({ports})});
+  await vm.runInContext('refreshPorts()', view.context);
+  const options = view.elements.get('portSelect').children.slice(1);
+  assert.deepEqual(options.map(o => o.textContent), ['COM1 · test-001','COM2 · 303A:1001','COM4']);
+  assert.deepEqual(options.map(o => o.disabled), [false,true,true]);
+});
+
+test('pack geometry and shunt direction visibility follow independent capabilities', () => {
+  const view = dashboard(), data = v1Snapshot();
+  data.telemetry.SDIR = 0;
+  data.telemetry.PCFG = {cell:100, series:16, parallel:2, pack:200, known:true};
+  data.updated_at.SDIR = data.updated_at.PCFG = new Date().toISOString();
+  view.run(data, 'state.auth={authenticated:true, role:"operator"}');
+  for (const [geometry, direction] of [[false,true],[true,false],[true,true],[false,false]]) {
+    Object.assign(data.profile.features, {pack_config:geometry, direction});
+    view.run(data);
+    assert.equal(view.elements.get('packConfiguration').hidden, !geometry);
+    assert.equal(view.elements.get('capacityForm').hidden, geometry);
+    assert.equal(view.elements.get('directionSettings').hidden, !direction);
+    assert.equal(view.elements.get('applyDirection').disabled, !direction);
+    assert.equal(view.elements.get('applyGeometry').disabled, !geometry);
+  }
+  Object.assign(data.profile.features, {pack_config:true, direction:true});
+  view.run(data, 'state.auth.role="viewer"; render(snapshot)');
+  assert.equal(view.elements.get('applyDirection').disabled, true);
+  assert.equal(view.elements.get('applyGeometry').disabled, true);
+});
+
+test('controller changes clear Settings feedback and discard late command results', async () => {
+  const view = dashboard(), data = v1Snapshot();
+  view.run(data, 'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  let finish;
+  view.context.fetch = () => new Promise(resolve => { finish = resolve; });
+  const pending = vm.runInContext('sendCurrentCommand("GET+CAPA")', view.context);
+  view.elements.get('settingsResult').textContent = 'Got SoC';
+  data.command_control.generation = 2;
+  view.run(data);
+  assert.equal(view.elements.get('settingsResult').textContent, '');
+  finish({ok:true, json:async () => ({operation:{id:'test', status:'confirmed', command:'GET+CAPA'}})});
+  await pending;
+  assert.equal(view.elements.get('settingsResult').textContent, '');
+  view.elements.get('settingsResult').textContent = 'Got capacity';
+  data.connection.connected = false;
+  view.run(data);
+  assert.equal(view.elements.get('settingsResult').textContent, '');
 });

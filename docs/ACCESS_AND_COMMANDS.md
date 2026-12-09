@@ -216,7 +216,7 @@ complete capture and is not universal Cancel. See the
 
 ## Charge and discharge permission
 
-On a supported operating V1 or V2 with atomic protection settings and `txn_oper`, **Settings → Pack settings → Charge and discharge** shows the current permission. Operators and admins can enable or disable operation. Other profiles omit the controls. The service polls `GET+OPER` and, when advertised by `can2_diag`, `GET+C2DG` every three seconds. Both reads participate in recovery review. The dashboard expires their values after six seconds.
+On a supported operating V1 or V2 with atomic protection settings and `txn_oper`, **Settings → Charge and discharge** shows the current permission. Operators and admins can enable or disable operation. Other profiles omit the controls. The service polls `GET+OPER` and, when advertised by `can2_diag`, `GET+C2DG` every three seconds. Both reads participate in recovery review. The dashboard expires their values after six seconds.
 
 Enable requires a fresh inhibited readback and a matching source report with healthy settings, current, voltage and CAN status. With diagnostics available, the latest batch must also show successful transmission of inhibited limits. The controller checks its own inputs at handoff and can reject the request. A firmware trip or reboot requires a new explicit enable. A valid anchored SoC estimate can remain available while operation is inhibited.
 

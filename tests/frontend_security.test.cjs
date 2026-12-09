@@ -31,7 +31,8 @@ test('actual API sends CSRF and waits for broker terminal result', async () => {
   assert.equal(result.operation.status, 'confirmed');
   assert.equal(view.calls.length, 3);
   assert.equal(view.calls[0].options.headers['X-CSRF-Token'], 'nonce');
-  assert.match(view.elements.get('actionResults').children[0].textContent, /confirmed/);
+  assert.equal(view.elements.get('actionResults').children[0].textContent, 'GET+CAPA · confirmed · Got capacity');
+  assert.equal(result.operation.detail, 'Fresh observed state');
 });
 
 test('uncertain result never becomes browser success', async () => {
@@ -98,4 +99,42 @@ test('write controls recover after acknowledgement and role change', () => {
   assert.equal(control.disabled, true);
   view.run('state.auth.role="operator"; applyPermissions()');
   assert.equal(control.disabled, false);
+});
+
+test('Settings reports confirmed commands briefly and keeps rejected or uncertain outcomes explicit', async () => {
+  const view = dashboard();
+  const detail = 'Controller result; see readback';
+  for (const [command, summary] of [
+    ['GET+CAPA','Got capacity'], ['SET+PSOC=0','Set SoC'],
+    ['SET+PRMS=v1:3:3100:3400:190:100:250:200','Saved protection limits'],
+    ['SET+PCFG=100:16:2','Saved cell configuration'], ['SET+SDIR=0','Set shunt direction'],
+    ['SET+OPER=0','Disabled operation'], ['SET+OPER=1','Enabled operation'],
+  ]) {
+    view.context.reply = () => response({operation:{command, status:'confirmed', id:'command', detail}});
+    await view.run('sendCurrentCommand(' + JSON.stringify(command) + ')');
+    assert.equal(view.elements.get('settingsResult').textContent, summary);
+    assert.equal(view.elements.get('currentControlError').textContent, '');
+    assert.equal(view.run('state.results[0].detail'), detail);
+  }
+  for (const status of ['uncertain','rejected','failed']) {
+    view.context.reply = () => response({operation:{id:'command', command:'SET+OPER=1', status, detail}});
+    await view.run('sendCurrentCommand("SET+OPER=1")');
+    assert.equal(view.elements.get('settingsResult').textContent, '');
+    assert.match(view.elements.get('currentControlError').textContent, new RegExp(status));
+    assert.equal(view.elements.get('actionResults').children[0].textContent,
+      'SET+OPER=1 · ' + status + ' · Controller result. see readback');
+  }
+});
+
+test('Settings directs paused operators to Debug recovery and clears the prompt on acknowledgement', () => {
+  const view = dashboard();
+  view.run('state.bnode.enabled=true; state.latest={connection:{connected:true}, command_control:{writes_paused:true}}; applyPermissions()');
+  assert.match(view.elements.get('settingsWriteStatus').textContent, /Writes paused.*Debug/);
+  for (const id of ['acknowledge','reconcile']) {
+    assert.equal(view.elements.get(id).hidden, false);
+    assert.equal(view.elements.get(id).disabled, false);
+  }
+  view.run('state.latest.command_control.writes_paused=false; applyPermissions()');
+  assert.equal(view.elements.get('settingsWriteStatus').textContent, '');
+  assert.equal(view.elements.get('reconcile').hidden, true);
 });

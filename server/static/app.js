@@ -121,10 +121,40 @@ async function api(path, options = {}) {
       if (epoch !== state.sessionEpoch) throw new Error("Session changed; waiting stopped.");
       showOperation(operation);
     }
-    if (operation.status !== "confirmed") throw new Error(`${operation.status}: ${operation.detail}`);
+    if (operation.status !== "confirmed") throw new Error(`${operation.status}: ${actionDescription(operation)}`);
     return { operation };
   }
   return data;
+}
+
+const readNames = {
+  CAPA: "capacity", PSOC: "SoC", RCAP: "remaining capacity", PRMS: "protection limits",
+  OPER: "operating permission", PCFG: "cell configuration", SDIR: "shunt direction",
+  SOUR: "source status", C2DG: "CAN diagnostics", CDBG: "shunt diagnostics",
+  RTCT: "controller time", RTCS: "clock status", BCAP: "capture status",
+  BORD: "cell order", BDBG: "node diagnostics",
+};
+
+function actionDescription(operation) {
+  if (operation.status !== "confirmed") return (operation.detail || operation.status || "Outcome unknown").replace(/;\s*/g, ". ");
+  const [key, value] = operation.command.slice(4).split("=");
+  if (operation.command.startsWith("GET+")) {
+    const name = readNames[key] || limitFields[key.toLowerCase()]?.[0].toLowerCase() || "parameter " + key;
+    return "Got " + name;
+  }
+  if (!operation.command.startsWith("SET+")) return "Command confirmed";
+  switch (key) {
+    case "PSOC": return "Set SoC";
+    case "CAPA": return "Set capacity";
+    case "PRMS": return "Saved protection limits";
+    case "PCFG": return "Saved cell configuration";
+    case "SDIR": return "Set shunt direction";
+    case "OPER": return value === "1" ? "Enabled operation" : "Disabled operation";
+    case "RTCT": return "Set controller time";
+    case "BCAP": return value === "1" ? "Started capture" : "Stopped capture";
+    case "BCLR": return "Cleared cell order in RAM";
+    default: return "Command confirmed";
+  }
 }
 
 function showOperation(operation) {
@@ -134,7 +164,7 @@ function showOperation(operation) {
   $("actionResults").replaceChildren();
   for (const item of state.results) {
     const row = document.createElement("li");
-    row.textContent = `${item.command} · ${item.status} · ${item.detail}`;
+    row.textContent = `${item.command} · ${item.status} · ${actionDescription(item)}`;
     $("actionResults").appendChild(row);
   }
 }
@@ -233,7 +263,7 @@ function applyPermissions() {
   const paused = state.latest?.command_control?.writes_paused === true;
   const supportsWrite = key => state.latest?.command_control?.capabilities === undefined || state.latest.command_control.capabilities.includes(`txn_${key.toLowerCase()}`);
   const canAnchor = supportsWrite("PSOC");
-  for (const id of ["socForm", "anchorNote", "reanchorNote"]) $(id).hidden = !canAnchor;
+  $("socForm").hidden = !canAnchor;
   for (const key of ["CAPA", "PSOC"]) for (const element of document.querySelectorAll(key === "CAPA" ? "#capacityForm input, #capacityForm button" : "#socForm input, #socForm button")) element.disabled = !operator || !connected || paused || !supportsWrite(key);
   for (const element of document.querySelectorAll("[data-command], #commandForm input, #commandForm button, #refreshCapture")) element.disabled = !operator || !connected || element.dataset?.command && state.latest?.profile?.commands && !state.latest.profile.commands.includes(element.dataset.command);
   for (const element of document.querySelectorAll("#connect, #manualPort, #portSelect")) element.disabled = !operator || state.connectionBusy || state.latest?.connection?.disconnecting === true;
@@ -261,7 +291,8 @@ function applyPermissions() {
   $("refreshPorts").disabled = state.portsBusy;
   $("reconcile").disabled = !operator || !connected || state.recovery.busy;
   $("acknowledge").disabled = !operator || !connected || state.recovery.busy;
-  const recovering = operator && state.latest?.command_control?.writes_paused === true;
+  const recovering = operator && paused;
+  $("settingsWriteStatus").textContent = recovering ? "Writes paused. Review controller state in Debug." : "";
   for (const id of ["reconcile", "acknowledge", "recoveryNote"]) $(id).hidden = !recovering;
 }
 
@@ -309,7 +340,7 @@ function clearAccount(message = "") {
   $("bOrder").replaceChildren();
   $("heatTooltip").hidden = true;
   $("loginError").textContent = message;
-  for (const id of ["currentControlError", "commandError", "captureMessage", "captureError", "writeStatus", "portStatus"]) $(id).textContent = "";
+  for (const id of ["settingsResult", "settingsWriteStatus", "currentControlError", "commandError", "captureMessage", "captureError", "writeStatus", "portStatus"]) $(id).textContent = "";
   $("commandInput").value = "";
   // Clear rendered private data, including canvas pixels, before another account logs in.
   for (const element of document.querySelectorAll('#dashboardApp strong, #dashboardApp em, #dashboardApp pre, #accountStatus, #currentDebug, #liveNodes')) element.textContent = "";
@@ -343,7 +374,7 @@ function alignPortSelection() {
   if (!Array.from(select.children).some(option => option.value === port)) {
     const option = document.createElement("option");
     option.value = port;
-    option.textContent = `${port} - connected`;
+    option.textContent = [port, state.latest?.selected_usb?.serial_number].filter(Boolean).join(" · ");
     select.appendChild(option);
   }
   select.value = port;
@@ -372,7 +403,10 @@ async function refreshPorts() {
       const option = document.createElement("option");
       option.value = port.device;
       const candidate = port.vid === 0x303a && port.pid === 0x1001 && !!port.serial_number;
-      option.textContent = `${port.device} · ${candidate ? `Central candidate (${port.serial_number})` : port.description || "not a Central candidate"}`;
+      const usbId = Number.isInteger(port.vid) && Number.isInteger(port.pid)
+        ? [port.vid, port.pid].map(n => n.toString(16).toUpperCase().padStart(4, "0")).join(":") : null;
+      const id = port.serial_number || usbId || (port.hwid && port.hwid !== "n/a" ? port.hwid : null);
+      option.textContent = [port.device, id].filter(Boolean).join(" · ");
       if (port.vid !== undefined) option.disabled = !candidate;
       select.appendChild(option);
     }
@@ -1175,7 +1209,7 @@ async function requestRtc(kind) {
       if (result === null) break;
       if (result?.operation) {
         control.pending = null;
-        control.message = result.operation.detail;
+        control.message = actionDescription(result.operation);
       }
     }
     if (state.latest?.command_control) control.pending = null;
@@ -1286,7 +1320,7 @@ async function sendBNodeAction(action) {
     if (epoch !== capture.epoch) return;
     if (result?.operation) {
       capture.actionPending = null;
-      $("captureMessage").textContent = result.operation.detail;
+      $("captureMessage").textContent = actionDescription(result.operation);
     }
     if (!state.latest?.command_control?.server_polling) requestBNodeRefresh();
   } catch (error) {
@@ -1518,18 +1552,16 @@ function voltageLimitsAt(mv, p) {
   };
 }
 
-function renderLimitPreview(params) {
+function renderLimitPreview(params, invalidDraft = false) {
   const svg = $("limitChart");
   svg.toggleAttribute("hidden", !params);
   const width = svg.clientWidth || 450;
-  const signature = JSON.stringify([width, params]);
+  const signature = JSON.stringify([width, params, invalidDraft]);
   if (svg.dataset.signature === signature) return;
   svg.dataset.signature = signature;
   svg.replaceChildren();
   $("curveZones").hidden = !params;
-  $("limitChartStatus").textContent = params
-    ? "After a cutoff, that direction stays at 0 A until its recovery voltage. Actual limits also depend on controller status."
-    : "A complete, valid set of limits is needed for the preview.";
+  $("limitChartStatus").textContent = invalidDraft ? "Enter valid limits to preview." : "";
   if (!params) { svg.removeAttribute("aria-label"); return; }
   const p = params;
   const range = (low, high) => (low/1000).toFixed(3) + "–" + (high/1000).toFixed(3) + " V";
@@ -1615,7 +1647,7 @@ function renderProtection(snapshot) {
       actual.clcv >= 500 && actual.chcv <= 5000 && actual.clcv < actual.slcv && actual.slcv < actual.shcv && actual.shcv < actual.chcv &&
       0 <= actual.csam && actual.csam < actual.cnam && actual.cnam <= 300 && 0 <= actual.dsam && actual.dsam < actual.dnam && actual.dnam <= 300)
     preview = actual;
-  renderLimitPreview(preview);
+  renderLimitPreview(preview, !preview && editor.edited.size > 0);
   if (editor.review && (draft.payload !== editor.review.payload || protectionBaseline(actual) !== editor.review.baseline)) {
     editor.review = null;
     editor.message = "Settings changed. Review your edits again.";
@@ -1659,7 +1691,9 @@ async function protectionAction(action) {
     render(snapshot);
     if (state.protection !== editor) return;
     const actual = state.latest.telemetry?.PRMS;
-    if (action === "save") {
+    if (action === "read" && !actual?.fault) {
+      editor.message = "Got protection limits";
+    } else if (action === "save") {
       editor.review = null;
       editor.edited.clear();
       editor.message = "Settings saved and verified.";
@@ -1688,12 +1722,16 @@ async function protectionAction(action) {
 
 function renderPackSettings(snapshot) {
   const features = controllerFeatures(snapshot);
-  $("packConfiguration").hidden = !features.pack_config && !features.direction;
+  $("packConfiguration").hidden = !features.pack_config;
+  $("directionSettings").hidden = !features.direction;
   $("geometryForm").hidden = !features.pack_config;
   $("directionForm").hidden = !features.direction;
-  const draftKey = JSON.stringify([state.sessionEpoch, snapshot.connection?.last_connected_at, snapshot.command_control?.generation, snapshot.profile?.name]);
+  const connection = snapshot.connection || {};
+  const draftKey = JSON.stringify([state.sessionEpoch, connection.connected, connection.port, connection.controller_uid,
+    connection.last_connected_at, snapshot.command_control?.generation, snapshot.profile?.name]);
   if (state.configDraftKey !== draftKey) {
     state.configDraftKey = draftKey;
+    $("settingsResult").textContent = $("currentControlError").textContent = "";
     state.configEdited.clear();
     for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
   }
@@ -1726,32 +1764,41 @@ function renderPackPreview() {
 async function sendPackCommand(command, readback) {
   if (state.configBusy) return;
   const epoch = state.sessionEpoch;
+  const controller = state.configDraftKey;
   state.configBusy = true;
-  $("currentControlError").textContent = "";
+  $("currentControlError").textContent = $("settingsResult").textContent = "";
   applyPermissions();
   try {
     const result = await api("/api/command", {method:"POST", body:JSON.stringify({command})});
-    if (epoch !== state.sessionEpoch) return;
-    $("currentControlError").textContent = result.operation?.detail || "Waiting for controller result.";
+    if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
+    if (!result.operation) throw new Error("No confirmation received.");
     await api("/api/command", {method:"POST", body:JSON.stringify({command:readback})});
+    if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     const snapshot = await api("/api/state");
-    if (epoch === state.sessionEpoch) render(snapshot);
+    if (epoch === state.sessionEpoch) {
+      render(snapshot);
+      if (controller === state.configDraftKey) $("settingsResult").textContent = actionDescription(result.operation);
+    }
   } catch (error) {
-    if (epoch === state.sessionEpoch) $("currentControlError").textContent = error.message;
+    if (epoch === state.sessionEpoch && controller === state.configDraftKey) $("currentControlError").textContent = error.message;
   } finally {
     if (epoch === state.sessionEpoch) { state.configBusy = false; applyPermissions(); }
   }
 }
 
-async function sendCurrentCommand(command) {
+async function sendCurrentCommand(command, fromSettings = true) {
   const epoch = state.sessionEpoch;
-  $("currentControlError").textContent = "";
+  const controller = state.configDraftKey;
+  const errorField = $(fromSettings ? "currentControlError" : "commandError");
+  errorField.textContent = "";
+  if (fromSettings) $("settingsResult").textContent = "";
   try {
     const result = await api("/api/command", { method: "POST", body: JSON.stringify({ command }) });
-    if (epoch !== state.sessionEpoch) return;
-    $("currentControlError").textContent = result.operation?.detail || "Waiting for controller observation.";
+    if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
+    if (!result.operation) throw new Error("No confirmation received.");
+    if (fromSettings) $("settingsResult").textContent = actionDescription(result.operation);
   } catch (error) {
-    if (epoch === state.sessionEpoch) $("currentControlError").textContent = error.message;
+    if (epoch === state.sessionEpoch && controller === state.configDraftKey) errorField.textContent = error.message;
   }
 }
 
@@ -1837,7 +1884,7 @@ async function boot() {
             if (epoch !== state.sessionEpoch) return;
             showOperation(op);
           }
-          if (op.status !== "confirmed") throw new Error(`${op.command}: ${op.status}: ${op.detail}`);
+          if (op.status !== "confirmed") throw new Error(`${op.command}: ${op.status}: ${actionDescription(op)}`);
         }
       }
       const snapshot = await api("/api/state");
@@ -1895,7 +1942,7 @@ async function boot() {
     sendCurrentCommand(`SET+PSOC=${Math.round(Number($("socInput").value) * 100)}`);
   });
   for (const button of document.querySelectorAll("[data-command]")) {
-    button.addEventListener("click", () => sendCurrentCommand(button.dataset.command));
+    button.addEventListener("click", () => sendCurrentCommand(button.dataset.command, !!button.closest("#page-settings")));
   }
   $("refreshPorts").addEventListener("click", refreshPorts);
   $("connect").addEventListener("click", async () => {

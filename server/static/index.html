@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Loup Energy | Battery management</title>
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=16" />
+    <link rel="stylesheet" href="/static/styles.css?v=17" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -42,15 +42,6 @@
           <div id="connectionBadge" class="badge bad">Disconnected</div>
         </div>
       </header>
-
-      <section class="panel action-results" aria-live="polite">
-        <h2>Actions</h2>
-        <p id="writeStatus"></p>
-        <button id="reconcile" type="button">Read state for review</button>
-        <button id="acknowledge" type="button">Acknowledge uncertainty and allow writes</button>
-        <p id="recoveryNote" hidden>Review current state before acknowledging. A matching value does not prove a previous write succeeded or persisted.</p>
-        <ol id="actionResults"></ol>
-      </section>
 
       <p id="sourceStatus" class="panel source-status" hidden></p>
       <section id="page-dashboard" class="page active">
@@ -200,7 +191,6 @@
             </form>
             <figure class="limit-preview">
               <figcaption>Voltage-only current limits</figcaption>
-              <p>Charge uses the highest cell voltage. Discharge uses the lowest.</p>
               <svg id="limitChart" viewBox="0 0 450 172" role="img" aria-label="Draft voltage-only current limits"></svg>
               <dl id="curveZones" class="curve-zones" hidden>
                 <dt>Discharge taper</dt><dd id="dischargeZone"></dd>
@@ -217,21 +207,19 @@
           </div>
           <p id="protectionStatus" role="status" class="muted"></p>
         </section>
-        <section class="panel current-controls">
-          <div class="panel-head"><h2>Pack settings</h2>
-            <p>Capacity: <strong id="capacityValue">--</strong> · SoC: <strong id="socValue">--</strong></p>
+        <p id="settingsWriteStatus" class="muted" role="status"></p>
+        <section id="operationSettings" class="panel" hidden>
+          <h3>Charge and discharge</h3>
+          <p>Operating permission · <strong id="operationPermission">Unavailable</strong></p>
+          <div class="split-buttons">
+            <button id="enableOperation" type="button" disabled>Enable operation</button>
+            <button id="disableOperation" type="button" class="secondary" disabled>Disable operation</button>
           </div>
-          <section id="operationSettings" hidden>
-            <h3>Charge and discharge</h3>
-            <p>Operating permission · <strong id="operationPermission">Unavailable</strong></p>
-            <div class="split-buttons">
-              <button id="enableOperation" type="button" disabled>Enable operation</button>
-              <button id="disableOperation" type="button" class="secondary" disabled>Disable operation</button>
-            </div>
-          </section>
-          <div class="settings-columns">
-            <section id="packConfiguration" class="pack-settings" hidden>
-              <h3>Cell configuration</h3>
+        </section>
+        <div class="settings-columns">
+          <section class="panel current-controls" id="cellSettings">
+            <div class="panel-head"><h2>Cell configuration</h2><span>Capacity · <strong id="capacityValue">--</strong></span></div>
+            <div id="packConfiguration" class="pack-settings" hidden>
               <p id="packGeometryStatus" class="muted">Controller geometry unavailable.</p>
               <form id="geometryForm" class="geometry-form">
                 <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required /></label>
@@ -240,33 +228,36 @@
                 <button id="applyGeometry" type="submit">Save configuration</button>
               </form>
               <p id="packCapacityPreview" class="muted"></p>
+            </div>
+            <form id="capacityForm" class="command-form">
+              <label>Capacity (Ah)<input id="capacityInput" type="number" min="1" max="2000" step="1" required /></label>
+              <button type="submit">Set capacity</button>
+            </form>
+            <div class="split-buttons">
+              <button data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
+            </div>
+          </section>
+          <section class="panel current-controls" id="chargeSettings">
+            <div class="panel-head"><h2>State of charge</h2><strong id="socValue">--</strong></div>
+            <form id="socForm" class="command-form">
+              <label>State of charge (%)<input id="socInput" type="number" min="0" max="100" step="0.01" required /></label>
+              <button type="submit">Anchor SoC</button>
+            </form>
+            <div class="split-buttons">
+              <button data-command="GET+PSOC" type="button" class="secondary">Read SoC</button>
+              <button data-command="GET+RCAP" type="button" class="secondary">Read remaining</button>
+            </div>
+            <div id="directionSettings" class="pack-settings" hidden>
               <form id="directionForm" class="command-form">
                 <label>Shunt direction<select id="shuntDirection" required><option value="">Choose direction</option><option value="0">Normal</option><option value="1">Reversed</option></select></label>
                 <button id="applyDirection" type="submit">Apply direction</button>
               </form>
               <p id="shuntDirectionStatus" class="muted">Controller direction unavailable.</p>
-              <p id="reanchorNote" class="muted">After changing configuration or direction, anchor state of charge again.</p>
-            </section>
-            <div class="charge-settings">
-              <h3>State of charge</h3>
-              <form id="capacityForm" class="command-form">
-                <label>Capacity (Ah)<input id="capacityInput" type="number" min="1" max="2000" step="1" required /></label>
-                <button type="submit">Set capacity</button>
-              </form>
-              <form id="socForm" class="command-form">
-                <label>State of charge (%)<input id="socInput" type="number" min="0" max="100" step="0.01" required /></label>
-                <button type="submit">Anchor SoC</button>
-              </form>
-              <p id="anchorNote" class="muted">Enter the starting charge estimate from 0 to 100%.</p>
-              <div class="button-grid">
-                <button data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
-                <button data-command="GET+PSOC" type="button" class="secondary">Read SoC</button>
-                <button data-command="GET+RCAP" type="button" class="secondary">Read remaining</button>
-              </div>
             </div>
-          </div>
-          <p id="currentControlError" class="error-text" role="status"></p>
-        </section>
+          </section>
+        </div>
+        <p id="settingsResult" class="muted" role="status"></p>
+        <p id="currentControlError" class="error-text" role="alert"></p>
       </section>
       <section id="page-debug" class="page">
         <section class="debug-grid">
@@ -314,6 +305,14 @@
             <p id="commandError" class="error-text"></p>
           </section>
           <div class="debug-side">
+            <section class="panel action-results" aria-live="polite">
+              <h2>Actions</h2>
+              <p id="writeStatus"></p>
+              <button id="reconcile" type="button">Read state for review</button>
+              <button id="acknowledge" type="button">Acknowledge uncertainty and allow writes</button>
+              <p id="recoveryNote" hidden>Review current state before acknowledging. A matching value does not prove a previous write succeeded or persisted.</p>
+              <ol id="actionResults"></ol>
+            </section>
             <section class="panel bnode-panel">
               <div class="panel-head">
                 <h2>B-node Commands</h2>
@@ -374,6 +373,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=27"></script>
+    <script src="/static/app.js?v=28"></script>
   </body>
 </html>
