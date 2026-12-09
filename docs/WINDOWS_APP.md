@@ -115,6 +115,8 @@ dashboard loopback URL, select **App available** in its address bar, and choose
 At revision `9a07953`, PowerShell 5.1 resolved the checkout from a direct
 `-File` invocation. A fresh virtual environment and isolated state directory
 started a second loopback dashboard on a separate port with no selected controller.
+Setup configured the logon trigger. The check started the isolated task on
+demand. Startup after a Windows sign-out or reboot remains untested.
 The production task migration preserved the running server and serial connection.
 Repeating setup from the ordinary user session succeeded and produced Desktop
 and Start menu entries with the Loup Energy icon.
