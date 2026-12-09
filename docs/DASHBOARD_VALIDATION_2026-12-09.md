@@ -127,3 +127,18 @@ Protection revision 7 retained the 180 A charge taper, with operation enabled
 at 200 A charge and 250 A discharge. CAN error counts stayed steady and
 writes remained available. The operator’s existing window stayed open with
 its drafts undisturbed.
+
+## Bahnschrift typeface
+
+At revision `e523daf`, all 89 frontend tests passed. On Windows, Edge 158
+reported the installed Bahnschrift family and the Bahnschrift-Bold face.
+Desktop inspection covered the dark Dashboard and light Settings page. The
+Dashboard fit at 320 px and 1440 px in both themes, and Login fit at 320 px.
+The lock and current-limit tiles stayed aligned. No JavaScript errors appeared.
+
+All nine read-only deployment checks passed. The three served assets matched
+the commit and anonymous state access returned HTTP 401. The serial session
+stayed connected, all 16 cells and the selected shunt stayed fresh, and
+protection revision 7 retained its 180 A charge taper and active 200 A charge
+and 250 A discharge limits. The deployment kept the existing app window and
+backend running and issued no controller settings writes.
