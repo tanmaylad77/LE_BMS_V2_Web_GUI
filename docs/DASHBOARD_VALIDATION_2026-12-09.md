@@ -46,3 +46,20 @@ All 14 read-only deployment checks passed. Across 50 authenticated WebSocket sna
 Replaying all 50 saved snapshots through the deployed render functions in the mocked DOM showed Shunt 4 live at +0.350 A, the other seven channels unavailable, a fresh current badge, pack current of 0.35 A and the configured 10 °C value. The replay used each snapshot’s server observation time.
 
 The final rolling log had aged out the identity handshake. Checking the retained first post-restart WebSocket handshake confirmed the same controller and firmware boot identity. This corrected the observer’s initial boot comparison. Browser visual inspection was unavailable during this deployment.
+
+## Cell numbering and responsive layout
+
+Revision `489a0c5` passed 259 Mac host tests (nine Windows-only skips), all 76 frontend tests, and 264 Windows tests (four POSIX-only skips). The final stylesheet change in `4552782` passed a focused selector check. The deployed assets matched their committed hashes, and the broker kept its existing connection through the stylesheet update.
+
+Native Chrome inspection used the deployed Windows dashboard in dark mode over an SSH forward.
+
+| Viewport width | Observed result |
+| --- | --- |
+| 320 px | Settings showed both curves, the legend and voltage ranges without horizontal overflow. Debug stacked the serial controls and log, and long log lines wrapped. |
+| 360 px | Dashboard showed two rows of two tabs, a compact pack summary and readable charts. The lowest-cell row and summary agreed on C13 at 3.323 V. |
+| 1280 px | Dashboard, Settings and Debug panels aligned. All three Pack Settings headings used the same left alignment and text color. |
+| 2560 px | The cell-voltage and shunt-current chart cards had equal heights. |
+
+The browser console showed no JavaScript errors during inspection. The browser was returned to desktop mode with DevTools closed and Dashboard visible. The visual checks issued no controller writes, saves, disconnects or firmware actions.
+
+After the initial dashboard-only restart, all 14 read-only acceptance checks passed across 49 authenticated WebSocket snapshots in 35.6 seconds. Controller and boot identity were preserved. All 16 cells and Shunt 4 stayed fresh, operating permission was enabled, and charge/discharge limits held at 200/250 A. The controller retained settings revision 2, reported zero CAN errors and advertised the configured 10 °C Victron temperature. Anonymous state access returned HTTP 401.
