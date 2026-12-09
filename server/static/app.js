@@ -156,11 +156,11 @@ function renderProfile(snapshot) {
   const raw = features.current_source === "legacy_raw_host";
   const source = sourceStatus(snapshot);
   const fault = source?.settings_fault ?? snapshot.derived?.integration?.settings_fault;
-  $("controllerTitle").textContent = snapshot.connection?.verified === true ? raw ? "Central V1" : "Central V2" : "Central";
-  $("currentTitle").textContent = raw ? "Raw Shunt Current" : "Shunt Currents";
-  $("primaryCurrentHeading").textContent = raw ? "Raw-shunt current" : "Cumulative current";
+  $("controllerTitle").textContent = snapshot.connection?.verified === true ? raw ? "Central V1" : "Central V2" : "Battery management";
+  $("currentTitle").textContent = "Shunt currents";
+  $("primaryCurrentHeading").textContent = raw ? "Current" : "Cumulative current";
   $("instantCurrentHeading").hidden = raw;
-  $("currentNote").textContent = raw ? "Legacy raw shunt; Central integrates received samples for a runtime estimate. Gaps invalidate trust. Muted held values are display-only and are never integrated." : "Muted bars are held last-good readings; their ages are shown above. Instant current is display-only. SoC and current safety use cumulative charge.";
+  $("currentNote").textContent = "Held values show the last valid reading and its age.";
   if (raw) {
     $("svalChip").textContent = !source ? "Unknown" : source.settings_fault !== false || !source.commissioned ? "Untrusted" : source.soc === "runtime_estimate" ? "Runtime estimate" : "Untrusted";
     $("svalChip").style.color = source?.soc === "runtime_estimate" ? "var(--warn)" : "var(--muted)";
@@ -169,15 +169,27 @@ function renderProfile(snapshot) {
     $("svalChip").textContent = fault === true ? "Untrusted · settings fault" : "Unknown settings health";
     $("svalChip").style.color = "var(--warn)";
   }
-  $("sourceStatus").hidden = !features.source_status;
-  $("sourceStatus").textContent = !source ? fault === true ? "Settings fault remains; awaiting fresh controller source status." : "Controller source/commissioning status unavailable." : [features.experimental ? "Experimental profile" : "Controller sources", source.settings_fault === true ? "Settings fault — current limits inhibited" : source.settings_fault !== false ? "Settings health unknown" : source.commissioned ? "Commissioned" : "Uncommissioned — current limits inhibited", `Voltage: ${source.voltage}`, raw ? "Current: legacy raw shunt / Central integration" : "Current: cumulative nodes", `SoC: ${source.soc.replaceAll("_", " ")}`, `Controller current: ${source.settings_fault === false && source.cfresh ? "fresh" : "unavailable or inhibited"}`, `Voltage: ${source.vfresh ? "fresh" : "unavailable"}`, `CAN2 transmit: ${source.can2 ? "accepted by driver" : "unavailable"}`].join(" · ");
+  const limitStatus = fault === true ? "Settings fault · Charge and discharge inhibited" :
+    !source ? "Controller status unavailable" : source.settings_fault !== false ? "Settings status unavailable" :
+    !source.commissioned ? "Charge and discharge inhibited" : "";
+  $("sourceStatus").hidden = !features.source_status || !limitStatus;
+  $("sourceStatus").textContent = limitStatus;
+  $("canTransmit").textContent = !source ? "Unavailable" : source.can2 ? "Accepted by driver" : "Unavailable";
+  $("shuntAddress").textContent = Number.isInteger(source?.shunt) ? `Shunt ${source.shunt + 1} (address ${source.shunt})` : "Unavailable";
+  $("sourceDetails").hidden = snapshot.connection?.verified !== true;
+  const shuntDebugAvailable = !snapshot.profile?.commands || snapshot.profile.commands.includes("GET+CDBG");
+  $("shuntDiagnostics").hidden = $("readShuntDiagnostics").hidden = !shuntDebugAvailable;
+  $("firmwareVersion").textContent = snapshot.connection?.firmware || "Unavailable";
+  $("deviceIdentity").textContent = snapshot.connection?.controller_uid || "Unavailable";
+  $("currentSource").textContent = raw ? "Legacy shunt · Central integration" : "Cumulative shunt";
+  for (const row of document.querySelectorAll(".reported-source")) row.hidden = !features.source_status;
   for (const element of document.querySelectorAll('.node-summary, .bnode-panel, .order-panel')) element.hidden = !features.capture;
   for (const element of document.querySelectorAll('.rtc-panel')) element.hidden = !features.rtc;
-  for (const element of document.querySelectorAll('.heatmap-panel')) element.hidden = features.temperature_source === "external";
-  $("externalTemperature").hidden = features.temperature_source !== "external";
-  $("victronTemperatureDefault").textContent = features.victron_temperature_default_c === 10 ? "Victron temperature: configured default 10 °C, not a measured pack or external-sensor temperature." : "Victron temperature default not advertised.";
-  const keys = features.reconcile_keys;
-  if (keys) $("recoveryNote").textContent = `Review current ${keys.join(" / ")} state before acknowledging. Observations cannot replace a missing write result.`;
+  for (const element of document.querySelectorAll('.heatmap-panel, .measured-temperature')) element.hidden = features.temperature_source === "external";
+  const configuredTemperature = features.victron_temperature_default_c;
+  $("externalTemperature").hidden = features.temperature_source !== "external" || !Number.isFinite(configuredTemperature);
+  $("victronTemperatureDefault").textContent = Number.isFinite(configuredTemperature) ? `${configuredTemperature} °C · Configured` : "";
+  $("recoveryNote").textContent = "Review the current settings before allowing writes.";
 }
 
 function applyPermissions() {
@@ -187,7 +199,8 @@ function applyPermissions() {
   const features = controllerFeatures();
   const paused = state.latest?.command_control?.writes_paused === true;
   const supportsWrite = key => state.latest?.command_control?.capabilities === undefined || state.latest.command_control.capabilities.includes(`txn_${key.toLowerCase()}`);
-  for (const element of document.querySelectorAll("#capacityForm input, #capacityForm button, #socForm input, #socForm button")) element.disabled = !operator || !connected || paused;
+  const canAnchor = supportsWrite("PSOC");
+  for (const id of ["socForm", "anchorNote", "reanchorNote"]) $(id).hidden = !canAnchor;
   for (const key of ["CAPA", "PSOC"]) for (const element of document.querySelectorAll(key === "CAPA" ? "#capacityForm input, #capacityForm button" : "#socForm input, #socForm button")) element.disabled = !operator || !connected || paused || !supportsWrite(key);
   for (const element of document.querySelectorAll("[data-command], #commandForm input, #commandForm button, #refreshCapture")) element.disabled = !operator || !connected || element.dataset?.command && state.latest?.profile?.commands && !state.latest.profile.commands.includes(element.dataset.command);
   for (const element of document.querySelectorAll("#connect, #manualPort, #portSelect")) element.disabled = !operator || state.connectionBusy || state.latest?.connection?.disconnecting === true;
@@ -302,7 +315,9 @@ async function refreshPorts() {
   try {
     const data = await api("/api/ports");
     if (epoch !== state.sessionEpoch) return;
-    if (data.bench_usb) $("benchUsb").textContent = data.bench_usb.devices.map(device => `${device.name}: ${device.status}`).join(" · ");
+    const instruments = (data.bench_usb?.devices || []).filter(device => device.status !== "unconfigured");
+    $("benchUsb").hidden = !instruments.length;
+    $("benchUsb").textContent = instruments.map(device => `${device.name} · ${device.status}`).join(" / ");
     const select = $("portSelect");
     const previous = select.value;
     select.innerHTML = "";
@@ -353,7 +368,7 @@ function render(snapshot) {
     ? `Port ${connection.port || "--"}: ${connection.error}`
     : `Port ${connection.port || "--"} at ${connection.baudrate || 115200} baud`;
   if (snapshot.selected_usb) $("portStatus").textContent += ` · Selected USB ${snapshot.selected_usb.serial_number} · ${connection.verification || "unverified"}`;
-  $("captureCapability").textContent = snapshot.command_control?.capabilities !== undefined ? "Capture results use controller acknowledgements. Clear confirms the map was cleared in memory; storage persistence is unchecked." : "";
+  $("captureCapability").textContent = snapshot.command_control?.capabilities !== undefined ? "Clear removes the active map. Read the order to check the result." : "";
   for (const error of [state.connectionError, state.portsError]) if (error) $("portStatus").textContent += ` · ${error}`;
   $("lastLine").textContent = `Last line: ${formatTime(connection.last_line_at)}`;
   $("rxChip").textContent = formatTime(connection.last_line_at);
@@ -371,15 +386,15 @@ function render(snapshot) {
     $("svalChip").style.color = "var(--warn)";
   }
   $("infoChip").textContent = connection.disconnecting ? "Disconnecting" : !connection.connected ? "Disconnected" :
-    connection.verified === true ? telemetry.INFO || ["Verified Central", connection.firmware, connection.controller_uid].filter(Boolean).join(" · ") :
+    connection.verified === true ? "Verified" :
     "Controller unverified · read-only";
 
-  for (const key of ["VPCK", "IPCK", "WPCK", "PSOC", "RCAP", "VCLV", "VCHV", "DCLA", "CCLA", "STAT"]) {
+  for (const key of ["VPCK", "RCAP", "VCLV", "VCHV", "DCLA", "CCLA", "STAT"]) {
     $(key).textContent = formatValue(telemetry[key], units[key]);
   }
   $("PSOC_RING").textContent = formatValue(telemetry.PSOC, "%");
   const soc = Number.isFinite(telemetry.PSOC) ? Math.max(0, Math.min(100, telemetry.PSOC)) : 0;
-  $("socRing").style.setProperty("--soc-angle", `${soc * 3.6}deg`);
+  $("socRing").style.setProperty("--soc-fill", `${soc}%`);
   for (const key of ["VCLN", "VCHN", "TCLN", "TCHN"]) {
     $(key).textContent = telemetry[key] ?? "--";
   }
@@ -398,7 +413,7 @@ function render(snapshot) {
   }
 
   if (controllerFeatures(snapshot).temperature_source === "external") {
-    for (const key of ["TCLT", "TCHT", "TLCK"]) $(key).textContent = "External monitoring";
+    for (const key of ["TCLT", "TCHT", "TLCK"]) $(key).textContent = "Unavailable";
     $("TLCK").style.color = "var(--muted)";
   }
   syncBNodePolling(snapshot);
@@ -407,10 +422,10 @@ function render(snapshot) {
   renderCurrent(snapshot);
   $("capacityValue").textContent = formatValue(telemetry.CAPA, "Ah");
   $("socValue").textContent = formatValue(telemetry.PSOC, "%");
-  $("currentDebug").textContent = telemetry.CDBG ? JSON.stringify(telemetry.CDBG, null, 2) : "No shunt debug response yet.";
+  $("currentDebug").textContent = telemetry.CDBG ? JSON.stringify(telemetry.CDBG, null, 2) : "No diagnostic data";
   renderCharts(telemetry, derived.cells || [], updatedAt);
   renderLog(snapshot.raw_log || []);
-  $("writeStatus").textContent = state.recovery.error || (connection.connected && snapshot.command_control?.verified === false ? "Central is unverified. Passive telemetry only; commands and polling are disabled." : state.auth?.role === "viewer" ? "Read-only access" : !connection.connected ? "Disconnected" : snapshot.command_control?.writes_paused ? "Writes paused after an uncertain outcome. Read state, review it, then explicitly acknowledge." : "");
+  $("writeStatus").textContent = state.recovery.error || (connection.connected && snapshot.command_control?.verified === false ? "Unverified controller · Read-only access" : state.auth?.role === "viewer" ? "Read-only access" : !connection.connected ? "Disconnected" : snapshot.command_control?.writes_paused ? "Writes paused. Review settings to resume." : "");
   applyPermissions();
 }
 
@@ -420,7 +435,10 @@ function setupPageNavigation() {
       const page = button.dataset.pageTarget;
       state.activePage = page;
       for (const navButton of document.querySelectorAll("[data-page-target]")) {
-        navButton.classList.toggle("active", navButton.dataset.pageTarget === page);
+        const selected = navButton.dataset.pageTarget === page;
+        navButton.classList.toggle("active", selected);
+        if (selected) navButton.setAttribute("aria-current", "page");
+        else navButton.removeAttribute("aria-current");
       }
       for (const pageEl of document.querySelectorAll(".page")) {
         pageEl.classList.toggle("active", pageEl.id === `page-${page}`);
@@ -553,7 +571,7 @@ function drawBarChart(canvas, values, options) {
   const ctx = canvas.getContext("2d");
   const width = canvas.width;
   const height = canvas.height;
-  const pad = { left: 52, right: 20, top: 26, bottom: 44 };
+  const pad = { left: 62, right: 14, top: 26, bottom: 50 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
   const min = options.min;
@@ -633,7 +651,7 @@ function drawBarChart(canvas, values, options) {
   }
 
   ctx.save();
-  ctx.translate(13, pad.top + plotH / 2);
+  ctx.translate(6, pad.top + plotH / 2);
   ctx.rotate(-Math.PI / 2);
   ctx.fillStyle = css("--muted");
   ctx.textAlign = "center";
@@ -718,7 +736,7 @@ function drawHeatmap(canvas, temps, hover = null) {
   }
 
   ctx.save();
-  ctx.translate(13, pad.top + plotH / 2);
+  ctx.translate(6, pad.top + plotH / 2);
   ctx.rotate(-Math.PI / 2);
   ctx.textAlign = "center";
   ctx.fillText("Sensor", 0, 0);
@@ -787,13 +805,11 @@ function drawHeatmapHover(ctx, hover, model, temps) {
   ctx.save();
   ctx.lineWidth = 3;
   ctx.strokeStyle = "#ffffff";
-  ctx.shadowColor = css("--accent");
-  ctx.shadowBlur = 16;
   ctx.strokeRect(x + 1.5, y + 1.5, hover.cellW - 3, hover.cellH - 3);
   ctx.restore();
 
   const insetW = 192;
-  const insetH = 118;
+  const insetH = 92;
   const insetX = x + hover.cellW + insetW + 18 > model.pad.left + model.plotW
     ? x - insetW - 18
     : x + hover.cellW + 18;
@@ -803,16 +819,14 @@ function drawHeatmapHover(ctx, hover, model, temps) {
   ctx.fillStyle = state.dark ? "rgba(15, 20, 27, 0.96)" : "rgba(255, 255, 255, 0.96)";
   ctx.strokeStyle = css("--accent");
   ctx.lineWidth = 1.5;
-  roundRect(ctx, insetX, insetY, insetW, insetH, 10);
-  ctx.fill();
-  ctx.stroke();
+  ctx.fillRect(insetX, insetY, insetW, insetH);
+  ctx.strokeRect(insetX, insetY, insetW, insetH);
 
   const reading = tempReadingState(hover.value);
   ctx.fillStyle = reading.color;
-  roundRect(ctx, insetX + 14, insetY + 16, 62, 62, 8);
-  ctx.fill();
+  ctx.fillRect(insetX + 14, insetY + 16, 62, 62);
   ctx.strokeStyle = "rgba(255,255,255,0.45)";
-  ctx.stroke();
+  ctx.strokeRect(insetX + 14, insetY + 16, 62, 62);
 
   ctx.fillStyle = reading.textColor;
   ctx.font = "700 14px Segoe UI, Arial, sans-serif";
@@ -828,19 +842,7 @@ function drawHeatmapHover(ctx, hover, model, temps) {
   ctx.fillStyle = css("--muted");
   ctx.font = "12px Segoe UI, Arial, sans-serif";
   ctx.fillText(`Sensor ${hover.sensor + 1}`, insetX + 90, insetY + 54);
-  ctx.fillText(`Index ${hover.sourceIndex}`, insetX + 90, insetY + 74);
-  ctx.fillText(`${hover.sourceStride}-wide source`, insetX + 14, insetY + 102);
   ctx.restore();
-}
-
-function roundRect(ctx, x, y, width, height, radius) {
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + width, y, x + width, y + height, radius);
-  ctx.arcTo(x + width, y + height, x, y + height, radius);
-  ctx.arcTo(x, y + height, x, y, radius);
-  ctx.arcTo(x, y, x + width, y, radius);
-  ctx.closePath();
 }
 
 function pulseStrength(startedAt) {
@@ -1288,9 +1290,8 @@ function currentReadings(snapshot, now = Date.now()) {
   const source = sourceStatus(snapshot, now);
   const settingsOk = source ? source.settings_fault === false : !controllerFeatures(snapshot).source_status && snapshot.derived?.integration?.settings_fault !== true;
   if (controllerFeatures(snapshot).current_source === "legacy_raw_host") {
-    const source = sourceStatus(snapshot, now);
     return Array.from({ length: 8 }, (_, index) => ({address:index,
-      raw: settingsOk && source?.cfresh === true && source?.commissioned === true && source.shunt === index && recent("CFRESH") && recent("ISHN") && shunts[index]?.raw_fresh === true && Number.isFinite(shunts[index]?.raw_amps) ? shunts[index].raw_amps : null}));
+      raw: settingsOk && source?.cfresh === true && source.shunt === index && recent("CFRESH") && recent("ISHN") && shunts[index]?.raw_fresh === true && Number.isFinite(shunts[index]?.raw_amps) ? shunts[index].raw_amps : null}));
   }
   const cumulativeRecent = settingsOk && recent("CFRESH") && recent("ISHN");
   const instantRecent = settingsOk && recent("IFRESH") && recent("IINS");
@@ -1336,6 +1337,17 @@ function displayedCurrent(snapshot, now = Date.now()) {
 }
 
 function renderCurrent(snapshot) {
+  const now = Date.now();
+  const integration = snapshot.derived?.integration;
+  const packCurrent = integration?.current;
+  const live = integration?.connected_verified === true && packCurrent?.quality === "fresh" &&
+    Number.isFinite(packCurrent.value_a) && Date.parse(integration.observed_at) <= now && now < Date.parse(packCurrent.valid_until);
+  $("IPCK").textContent = live ? formatValue(packCurrent.value_a, "A") : "Unavailable";
+  const powerAt = Date.parse(snapshot.updated_at?.WPCK);
+  const voltage = integration?.voltage;
+  const powerLive = live && voltage?.quality === "fresh" && now < Date.parse(voltage.valid_until) &&
+    powerAt <= now && now - powerAt < 2000 && (!snapshot.connection?.last_connected_at || powerAt >= Date.parse(snapshot.connection.last_connected_at));
+  $("WPCK").textContent = powerLive && Number.isFinite(snapshot.telemetry?.WPCK) ? formatValue(snapshot.telemetry.WPCK, "W") : "Unavailable";
   // Held values exist only in this browser display cache; live availability stays strict.
   const readings = displayedCurrent(snapshot);
   const raw = controllerFeatures(snapshot).current_source === "legacy_raw_host";
@@ -1353,22 +1365,22 @@ function renderCurrent(snapshot) {
   }
   drawBarChart($("currentChart"), readings.map(shunt => shunt[primary]), {
     count: 8,
-    firstIndex: 0,
+    firstIndex: 1,
     min: -400,
     max: 400,
     unit: "A",
     transform: amps => Number.isFinite(amps) ? amps : null,
     decimals: 2,
     held: readings.map(shunt => shunt[`${primary}Held`] === true),
-    xLabel: "Shunt Address",
-    yLabel: raw ? "Raw-shunt current" : "Cumulative current",
+    xLabel: "Shunt",
+    yLabel: raw ? "Current" : "Cumulative current",
   });
   const body = $("shuntReadings");
   body.replaceChildren();
   for (const shunt of readings) {
     const row = document.createElement("tr");
     const address = document.createElement("td");
-    address.textContent = shunt.address;
+    address.textContent = `Shunt ${shunt.address + 1}`;
     row.appendChild(address);
     for (const stream of (raw ? ["raw"] : ["cumulative", "instant"])) {
       const cell = document.createElement("td");
@@ -1416,7 +1428,7 @@ function geometryValid() {
 function renderPackPreview() {
   const cell = Number($("cellCapacityInput").value), parallel = Number($("parallelInput").value);
   const valid = geometryValid();
-  $("packCapacityPreview").textContent = valid ? `Preview: ${cell} × ${parallel} = ${cell * parallel} Ah. Series count does not multiply Ah.` : "Enter whole cell Ah and parallel count; pack capacity must be at most 2000 Ah.";
+  $("packCapacityPreview").textContent = valid ? `Pack capacity: ${cell * parallel} Ah` : "Enter whole numbers. Capacity must be at most 2000 Ah.";
   applyPermissions();
 }
 

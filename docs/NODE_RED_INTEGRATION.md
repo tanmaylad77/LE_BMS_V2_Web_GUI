@@ -68,7 +68,7 @@ inside their normal state response.
 | `current.value_a`, `voltage.value_v`, `quality`, `valid_until` | Fresh finite value or JSON null/unavailable. Expiry covers every required value/flag receipt. |
 | `channels[]` | Raw-shunt or cumulative current values, explicitly selected by `current_source`; each has quality/expiry. |
 | `soc.value_percent`, `quality`, `trusted` | Numeric estimate with `untrusted`, `runtime_estimate`, `trusted_cumulative` or `unavailable` quality. Numeric SoC alone is not trust. |
-| `commissioned`, `source_status_available`, `settings_fault` | Controller metadata; a settings fault blocks live current/trusted SoC and is not cleared by transaction acknowledgement. Missing health is unknown. |
+| `commissioned`, `source_status_available`, `settings_fault` | Operating status. A selected V1 shunt may report fresh current with charge and discharge inhibited. A settings fault blocks live current/trusted SoC and is not cleared by transaction acknowledgement. Missing health is unknown. |
 | `temperature` | V1 reports `external_monitor` and null value; no invented pack temperature. |
 | `victron_temperature` | Separately negotiated default 10°C, `configured_default` and `measured=false`; never an actual temperature channel. |
 

@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>LE BMS Central V2 Bring-up</title>
-    <link rel="icon" type="image/png" href="/static/le_logo.png" />
-    <link rel="apple-touch-icon" href="/static/le_logo.png" />
-    <link rel="stylesheet" href="/static/styles.css?v=11" />
+    <title>Loup Energy | Battery management</title>
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
+    <link rel="stylesheet" href="/static/styles.css?v=12" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
-      <h1>Central V2 login</h1>
+      <div class="brand"><img src="/static/loup-energy.svg" alt="" /><span>Loup Energy</span></div>
+      <h1>Battery management</h1>
       <form id="loginForm">
         <label>Username <input id="loginName" autocomplete="username" required /></label>
         <label>Passphrase <input id="loginPassword" type="password" autocomplete="current-password" required /></label>
@@ -21,13 +21,14 @@
     <main id="dashboardApp" class="app" hidden>
       <header class="topbar">
         <div class="brand">
-          <img src="/static/le_logo.png" alt="Libre Energy" />
+          <img src="/static/loup-energy.svg" alt="" />
           <div>
-            <h1 id="controllerTitle">Central</h1>
+            <h1>Loup Energy</h1>
+            <p id="controllerTitle">Battery management</p>
           </div>
         </div>
         <nav class="page-nav" aria-label="Dashboard pages">
-          <button class="nav-button active" type="button" data-page-target="dashboard">Dashboard</button>
+          <button class="nav-button active" aria-current="page" type="button" data-page-target="dashboard">Dashboard</button>
           <button class="nav-button" type="button" data-page-target="telemetry">Telemetry</button>
           <button class="nav-button" type="button" data-page-target="debug">Debug</button>
         </nav>
@@ -52,9 +53,9 @@
 
       <section class="system-strip">
         <div class="strip-item"><span>Boot</span><strong id="bootChip">--</strong></div>
-        <div class="strip-item"><span>SoC Trust</span><strong id="svalChip">--</strong></div>
-        <div class="strip-item"><span>Last RX</span><strong id="rxChip">--</strong></div>
-        <div class="strip-item wide"><span>Info</span><strong id="infoChip">Waiting for telemetry</strong></div>
+        <div class="strip-item"><span>Charge estimate</span><strong id="svalChip">--</strong></div>
+        <div class="strip-item"><span>Last received</span><strong id="rxChip">--</strong></div>
+        <div class="strip-item wide"><span>Controller</span><strong id="infoChip">Waiting for telemetry</strong></div>
       </section>
 
       <p id="sourceStatus" class="panel source-status" hidden></p>
@@ -65,9 +66,9 @@
               <h2>Pack</h2>
               <span id="STAT" class="pill">--</span>
             </div>
-            <div class="soc-ring large" id="socRing">
+            <div class="soc-meter" id="socRing">
               <div>
-                <span>SoC</span>
+                <span>State of charge</span>
                 <strong id="PSOC_RING">--</strong>
               </div>
             </div>
@@ -75,7 +76,7 @@
               <div><span>Voltage</span><strong id="VPCK">--</strong></div>
               <div><span>Current</span><strong id="IPCK">--</strong></div>
               <div><span>Power</span><strong id="WPCK">--</strong></div>
-              <div><span>SoC</span><strong id="PSOC">--</strong></div>
+
               <div><span>Remaining</span><strong id="RCAP">--</strong></div>
             </div>
           </section>
@@ -86,26 +87,26 @@
               <span id="cellExtremes" class="muted">--</span>
             </div>
             <div class="cell-extremes">
-              <div class="stat-line"><span>Min VCELL</span><strong id="VCLV">--</strong><em id="VCLN">--</em></div>
-              <div class="stat-line"><span>Max VCELL</span><strong id="VCHV">--</strong><em id="VCHN">--</em></div>
-              <div class="stat-line"><span>Min TCELL</span><strong id="TCLT">--</strong><em id="TCLN">--</em></div>
-              <div class="stat-line"><span>Max TCELL</span><strong id="TCHT">--</strong><em id="TCHN">--</em></div>
+              <div class="stat-line"><span>Lowest cell</span><strong id="VCLV">--</strong><em id="VCLN">--</em></div>
+              <div class="stat-line"><span>Highest cell</span><strong id="VCHV">--</strong><em id="VCHN">--</em></div>
+              <div class="stat-line measured-temperature"><span>Lowest temperature</span><strong id="TCLT">--</strong><em id="TCLN">--</em></div>
+              <div class="stat-line measured-temperature"><span>Highest temperature</span><strong id="TCHT">--</strong><em id="TCHN">--</em></div>
             </div>
           </section>
 
           <section class="panel health-summary">
             <div class="panel-head">
               <h2>Limits</h2>
-              <span class="muted">lockouts and targets</span>
+
             </div>
             <div class="target-grid">
-              <div><span>DCHG Target</span><strong id="DCLA">--</strong></div>
-              <div><span>CHRG Target</span><strong id="CCLA">--</strong></div>
+              <div><span>Discharge limit</span><strong id="DCLA">--</strong></div>
+              <div><span>Charge limit</span><strong id="CCLA">--</strong></div>
             </div>
             <div class="lockout-list">
               <div><span>Voltage Lock</span><strong id="VLCK">--</strong></div>
               <div><span>Current Lock</span><strong id="ICLK">--</strong></div>
-              <div><span>Temp. Lock</span><strong id="TLCK">--</strong></div>
+              <div class="measured-temperature"><span>Temperature lock</span><strong id="TLCK">--</strong></div>
             </div>
           </section>
 
@@ -146,14 +147,14 @@
             </div>
             <div class="shunt-table-wrap">
               <table class="shunt-table">
-                <thead><tr><th>Address</th><th id="primaryCurrentHeading">Cumulative current</th><th id="instantCurrentHeading">Instant current</th></tr></thead>
+                <thead><tr><th>Shunt</th><th id="primaryCurrentHeading">Cumulative current</th><th id="instantCurrentHeading">Instant current</th></tr></thead>
                 <tbody id="shuntReadings"></tbody>
               </table>
             </div>
-            <p id="currentNote" class="muted">Muted bars are held last-good readings; their ages are shown above. Instant current is display-only. SoC and current safety use cumulative charge.</p>
+            <p id="currentNote" class="muted">Held readings show the last valid value and its age.</p>
           </section>
 
-          <section id="externalTemperature" class="panel external-temperature" hidden><h2>External temperature monitoring</h2><p class="muted">External temperature monitoring is required. The BMS does not receive pack temperature measurements; check the external monitor separately.</p><p id="victronTemperatureDefault" class="muted"></p></section>
+          <section id="externalTemperature" class="panel configured-temperature" hidden><h2>Victron temperature setting</h2><p id="victronTemperatureDefault"></p></section>
           <section class="panel chart-panel heatmap-panel">
             <div class="panel-head">
               <h2>Cell Temperatures</h2>
@@ -182,107 +183,120 @@
 
       <section id="page-debug" class="page">
         <section class="debug-grid">
-          <section class="panel connection">
-            <div class="panel-head">
-              <h2>Serial Port</h2>
-              <button id="refreshPorts" type="button" class="secondary">Scan</button>
-            </div>
-            <label>Available serial ports<select id="portSelect"></select></label>
-            <label>Manual serial port<input id="manualPort" placeholder="Serial device path" autocomplete="off" /></label>
-            <div class="split-buttons">
-              <button id="connect" type="button">Connect</button>
-              <button id="disconnect" type="button" class="secondary">Disconnect</button>
-            </div>
-            <div class="status-lines">
-              <span id="portStatus">No port selected</span>
-              <span id="lastLine">No telemetry yet</span>
-              <span id="benchUsb">USB inventory not scanned.</span>
-            </div>
-          </section>
-
-          <section class="panel bnode-panel">
-            <div class="panel-head">
-              <h2>B-node Commands</h2>
-              <span class="muted">capture controls</span>
-            </div>
-            <div class="button-grid">
-              <button data-action="start_capture" type="button">Start</button>
-              <button data-action="stop_capture" type="button" class="secondary">Stop</button>
-              <button data-action="clear_order" type="button" class="danger">Clear</button>
-              <button data-action="get_order" type="button" class="secondary">Order</button>
-              <button data-action="get_debug" type="button" class="secondary">Debug</button>
-              <button id="refreshCapture" type="button" class="secondary">Refresh status</button>
-            </div>
-            <p class="muted">Wait for all 16 nodes to be live before Start. Reset one node at a time in physical order. Wait for its capture count to advance and for the node to return before resetting the next.</p>
-            <p class="muted">Reset silence is 4 seconds; detection waits 2.5 seconds. Stop saves only a complete 16-node capture. An incomplete or ambiguous capture preserves the previous saved order; Clear explicitly removes it.</p>
-            <p id="captureCapability" class="muted"></p>
-            <p id="captureUpdate" class="muted">Waiting for controller status.</p>
-            <p id="captureMessage" role="status"></p>
-            <p id="captureError" class="error-text" role="alert"></p>
-            <div class="debug-line">
-              <span>Live nodes</span>
-              <strong id="liveNodes">--</strong>
-            </div>
-          </section>
-
-          <section class="panel current-controls">
-            <div class="panel-head"><h2>Capacity and State of Charge</h2></div>
-            <p>Capacity: <strong id="capacityValue">--</strong> · SoC: <strong id="socValue">--</strong></p>
-            <section id="packConfiguration" class="pack-settings" hidden>
-              <h3>Pack configuration</h3>
-              <p id="packGeometryStatus" class="muted">Controller geometry unavailable.</p>
-              <form id="geometryForm" class="geometry-form">
-                <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required /></label>
-                <label>Series (hardware)<input id="seriesInput" type="number" value="16" min="16" max="16" readonly /></label>
-                <label>Parallel count<input id="parallelInput" type="number" min="1" max="64" step="1" required /></label>
-                <button id="applyGeometry" type="submit">Apply pack geometry</button>
-              </form>
-              <p id="packCapacityPreview" class="muted"></p>
-              <form id="directionForm" class="command-form">
-                <label>Shunt direction<select id="shuntDirection" required><option value="">Choose direction</option><option value="0">Normal</option><option value="1">Reversed</option></select></label>
-                <button id="applyDirection" type="submit">Apply direction</button>
-              </form>
-              <p id="shuntDirectionStatus" class="muted">Controller direction unavailable.</p>
-              <p class="muted">Settings are applied in Central. Changing geometry or direction clears current baselines and SoC trust; new valid samples and an explicit anchor are required. This does not complete hardware commissioning.</p>
+          <div class="debug-side">
+            <section class="panel connection">
+              <div class="panel-head">
+                <h2>Serial Port</h2>
+                <button id="refreshPorts" type="button" class="secondary">Scan</button>
+              </div>
+              <label>Available serial ports<select id="portSelect"></select></label>
+              <label>Manual serial port<input id="manualPort" placeholder="Serial device path" autocomplete="off" /></label>
+              <div class="split-buttons">
+                <button id="connect" type="button">Connect</button>
+                <button id="disconnect" type="button" class="secondary">Disconnect</button>
+              </div>
+              <div class="status-lines">
+                <span id="portStatus">No port selected</span>
+                <span id="lastLine">No telemetry yet</span>
+                <span id="benchUsb" hidden></span>
+              </div>
+              <div class="source-details" id="sourceDetails" hidden>
+                <div><span>Firmware</span><strong id="firmwareVersion">Unavailable</strong></div>
+                <div><span>Controller ID</span><strong id="deviceIdentity">Unavailable</strong></div>
+                <div><span>Current source</span><strong id="currentSource">Unavailable</strong></div>
+                <div class="reported-source"><span>Selected shunt</span><strong id="shuntAddress">Unavailable</strong></div>
+                <div class="reported-source"><span>CAN transmit</span><strong id="canTransmit">Unavailable</strong></div>
+              </div>
             </section>
-            <form id="capacityForm" class="command-form">
-              <label>Capacity (Ah)<input id="capacityInput" type="number" min="1" max="2000" step="1" required /></label>
-              <button type="submit">Set capacity</button>
-            </form>
-            <form id="socForm" class="command-form">
-              <label>State of charge (%)<input id="socInput" type="number" min="0" max="100" step="0.01" required /></label>
-              <button type="submit">Anchor SoC</button>
-            </form>
-            <p class="muted">Anchoring sets the trusted SoC to the entered value.</p>
-            <div class="button-grid">
-              <button data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
-              <button data-command="GET+PSOC" type="button" class="secondary">Read SoC</button>
-              <button data-command="GET+RCAP" type="button" class="secondary">Read remaining</button>
-              <button data-command="GET+CDBG" type="button" class="secondary">Read shunt debug</button>
-            </div>
-            <p id="currentControlError" class="error-text" role="status"></p>
-            <pre id="currentDebug" class="current-debug">No shunt debug response yet.</pre>
-          </section>
 
-          <section class="panel rtc-panel">
-            <div class="panel-head"><h2>RTC and SoC Restore</h2><span class="muted">UTC</span></div>
-            <div class="debug-line"><span>Controller time (UTC)</span><strong id="rtcTime">Unavailable</strong></div>
-            <div class="debug-line"><span>Clock status</span><strong id="rtcStatus">Unavailable</strong></div>
-            <div class="debug-line"><span>Last saved SoC (UTC)</span><strong id="rtcSaved">Unavailable</strong></div>
-            <div class="debug-line"><span>Saved record age</span><strong id="rtcSavedAge">Unavailable</strong></div>
-            <div class="debug-line"><span>Maximum restore age</span><strong id="rtcMaxAge">Unavailable</strong></div>
-            <div class="debug-line"><span>Restore reason</span><strong id="rtcRestore">Unavailable</strong></div>
-            <p id="rtcReceipt" class="muted">Waiting for RTC telemetry.</p>
-            <div class="button-grid">
-              <button id="readRtc" type="button" class="secondary">Read RTC status</button>
-              <button id="setRtc" type="button">Set RTC from this computer</button>
-            </div>
-            <p class="muted">Sets the controller to this computer's current UTC time. Check the computer clock first. This action does not anchor SoC or make an untrusted estimate trusted.</p>
-            <p class="muted">After restart, clock or timestamp faults and records older than the controller's 24-hour policy leave the numeric SoC estimate untrusted. No offline current or self-discharge is assumed.</p>
-            <p id="rtcMessage" role="status"></p>
-            <p id="rtcError" class="error-text" role="alert"></p>
-          </section>
+            <section class="panel bnode-panel">
+              <div class="panel-head">
+                <h2>B-node Commands</h2>
 
+              </div>
+              <div class="button-grid">
+                <button data-action="start_capture" type="button">Start</button>
+                <button data-action="stop_capture" type="button" class="secondary">Stop</button>
+                <button data-action="clear_order" type="button" class="danger">Clear</button>
+                <button data-action="get_order" type="button" class="secondary">Order</button>
+                <button data-action="get_debug" type="button" class="secondary">Debug</button>
+                <button id="refreshCapture" type="button" class="secondary">Refresh status</button>
+              </div>
+              <p class="muted">Start when all nodes are online. Reset one node at a time in physical order. Wait for the count to advance and the node to return before continuing.</p>
+              <p class="muted">Stop saves a complete capture. Clear removes the saved order.</p>
+              <p id="captureCapability" class="muted"></p>
+              <p id="captureUpdate" class="muted">Waiting for controller status.</p>
+              <p id="captureMessage" role="status"></p>
+              <p id="captureError" class="error-text" role="alert"></p>
+              <div class="debug-line">
+                <span>Live nodes</span>
+                <strong id="liveNodes">--</strong>
+              </div>
+            </section>
+          </div>
+          <div class="debug-main">
+            <section class="panel current-controls">
+              <div class="panel-head"><h2>Pack settings</h2></div>
+              <p>Capacity: <strong id="capacityValue">--</strong> · SoC: <strong id="socValue">--</strong></p>
+              <div class="settings-columns">
+                <section id="packConfiguration" class="pack-settings" hidden>
+                  <h3>Cell configuration</h3>
+                  <p id="packGeometryStatus" class="muted">Controller geometry unavailable.</p>
+                  <form id="geometryForm" class="geometry-form">
+                    <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required /></label>
+                    <label>Cells in series<input id="seriesInput" type="number" value="16" min="16" max="16" readonly /></label>
+                    <label>Cells in parallel<input id="parallelInput" type="number" min="1" max="64" step="1" required /></label>
+                    <button id="applyGeometry" type="submit">Save configuration</button>
+                  </form>
+                  <p id="packCapacityPreview" class="muted"></p>
+                  <form id="directionForm" class="command-form">
+                    <label>Shunt direction<select id="shuntDirection" required><option value="">Choose direction</option><option value="0">Normal</option><option value="1">Reversed</option></select></label>
+                    <button id="applyDirection" type="submit">Apply direction</button>
+                  </form>
+                  <p id="shuntDirectionStatus" class="muted">Controller direction unavailable.</p>
+                  <p id="reanchorNote" class="muted">After changing configuration or direction, anchor state of charge again.</p>
+                </section>
+                <div class="charge-settings">
+                  <h3>State of charge</h3>
+                  <form id="capacityForm" class="command-form">
+                    <label>Capacity (Ah)<input id="capacityInput" type="number" min="1" max="2000" step="1" required /></label>
+                    <button type="submit">Set capacity</button>
+                  </form>
+                  <form id="socForm" class="command-form">
+                    <label>State of charge (%)<input id="socInput" type="number" min="0" max="100" step="0.01" required /></label>
+                    <button type="submit">Anchor SoC</button>
+                  </form>
+                  <p id="anchorNote" class="muted">Anchoring sets the trusted SoC to the entered value.</p>
+                  <div class="button-grid">
+                    <button data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
+                    <button data-command="GET+PSOC" type="button" class="secondary">Read SoC</button>
+                    <button data-command="GET+RCAP" type="button" class="secondary">Read remaining</button>
+                    <button id="readShuntDiagnostics" data-command="GET+CDBG" type="button" class="secondary">Read shunt debug</button>
+                  </div>
+                </div>
+              </div>
+              <p id="currentControlError" class="error-text" role="status"></p>
+              <details id="shuntDiagnostics" class="shunt-diagnostics"><summary>Shunt diagnostics</summary><pre id="currentDebug" class="current-debug">No diagnostic data</pre></details>
+            </section>
+
+            <section class="panel rtc-panel">
+              <div class="panel-head"><h2>RTC and SoC Restore</h2><span class="muted">UTC</span></div>
+              <div class="debug-line"><span>Controller time (UTC)</span><strong id="rtcTime">Unavailable</strong></div>
+              <div class="debug-line"><span>Clock status</span><strong id="rtcStatus">Unavailable</strong></div>
+              <div class="debug-line"><span>Last saved SoC (UTC)</span><strong id="rtcSaved">Unavailable</strong></div>
+              <div class="debug-line"><span>Saved record age</span><strong id="rtcSavedAge">Unavailable</strong></div>
+              <div class="debug-line"><span>Maximum restore age</span><strong id="rtcMaxAge">Unavailable</strong></div>
+              <div class="debug-line"><span>Restore reason</span><strong id="rtcRestore">Unavailable</strong></div>
+              <p id="rtcReceipt" class="muted">Waiting for RTC telemetry.</p>
+              <div class="button-grid">
+                <button id="readRtc" type="button" class="secondary">Read RTC status</button>
+                <button id="setRtc" type="button">Set RTC from this computer</button>
+              </div>
+              <p class="muted">Check this computer’s clock before setting controller time.</p>
+              <p id="rtcMessage" role="status"></p>
+              <p id="rtcError" class="error-text" role="alert"></p>
+            </section>
+          </div>
           <section class="panel raw-panel">
             <div class="panel-head">
               <h2>Serial Log</h2>
@@ -290,7 +304,7 @@
             </div>
             <div id="rawLog" class="raw-log"></div>
             <form id="commandForm" class="command-form">
-              <label>Serial command<input id="commandInput" placeholder="GET+BDBG" autocomplete="off" /></label>
+              <label>Serial command<input id="commandInput" placeholder="GET+CAPA" autocomplete="off" /></label>
               <button type="submit">Send</button>
             </form>
             <p id="commandError" class="error-text"></p>
@@ -298,6 +312,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=20"></script>
+    <script src="/static/app.js?v=21"></script>
   </body>
 </html>

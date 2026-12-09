@@ -54,6 +54,11 @@ def test_integration_never_exports_held_or_unverified_current_as_live():
     fresh=integration_snapshot(state,now)
     assert fresh['channels'][1]['value_a']==-1.23 and fresh['current']['value_a']==-1.23
     assert fresh['soc']['quality']=='runtime_estimate'
+    state.telemetry['SOUR']['commissioned'] = False
+    measurement_only = integration_snapshot(state, now)
+    assert measurement_only['current']['value_a'] == -1.23
+    assert measurement_only['channels'][1]['quality'] == 'fresh'
+    assert measurement_only['commissioned'] is False and not measurement_only['soc']['trusted']
     assert fresh['temperature']=={'value_c':None,'quality':'external_monitor'}
     stale=integration_snapshot(state,now+timedelta(seconds=3))
     assert stale['channels'][1]['value_a'] is None and stale['current']['quality']=='unavailable'

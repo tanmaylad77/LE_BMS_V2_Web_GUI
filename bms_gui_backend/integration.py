@@ -32,7 +32,7 @@ def integration_snapshot(state, now=None):
         value = shunt.get('raw_amps' if raw else 'cumulative_amps')
         valid = source_known and fault_ok and recent('ISHN') and recent('CFRESH') and shunt.get('raw_fresh' if raw else 'cumulative_fresh') is True and number(value)
         if raw:
-            valid = valid and source and source.get('commissioned') is True and source.get('cfresh') is True and source.get('shunt') == address
+            valid = valid and source and source.get('cfresh') is True and source.get('shunt') == address
         channels.append({'address':address,'value_a':value if valid else None,'quality':'fresh' if valid else 'unavailable', 'valid_until':deadline([('ISHN',2),('CFRESH',2)] + ([('SOUR',6)] if source else [])) if valid else None})
     values = state.telemetry
     voltage_valid = source_known and recent('VPCK') and recent('VCEL') and recent('VFRESH') and number(values.get('VPCK')) and all(not cell['stale'] for cell in state._cell_snapshot())
@@ -43,8 +43,6 @@ def integration_snapshot(state, now=None):
     if source:
         selected = source.get('shunt')
         current_valid = current_valid and source.get('cfresh') is True and type(selected) is int and 0 <= selected < len(channels) and channels[selected]['quality']=='fresh'
-    if raw:
-        current_valid = current_valid and source and source.get('commissioned') is True and any(row['quality']=='fresh' for row in channels)
     soc_valid = source_known and recent('PSOC',6) and number(values.get('PSOC')) and 0 <= values['PSOC'] <= 100
     trusted = bool(soc_valid and fault_ok and (not source or source.get('commissioned') is True) and recent('SVAL',6) and values.get('SVAL') is True and (not source or source.get('soc') in {'runtime_estimate','cumulative'}))
     return {

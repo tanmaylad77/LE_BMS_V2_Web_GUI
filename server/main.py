@@ -261,7 +261,7 @@ def create_app(settings=None):
                     await hub.disconnect_task
                 await hub.transport.disconnect()
 
-    app = FastAPI(title='LE BMS', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title='Loup Energy Battery Management', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.hub, app.state.store, app.state.settings = hub, store, settings
     login_slots = asyncio.Semaphore(2)
 

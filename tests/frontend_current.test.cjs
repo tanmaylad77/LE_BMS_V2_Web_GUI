@@ -60,7 +60,7 @@ function snapshot() {
 }
 
 function currentChart(view) {
-  return view.charts.findLast((chart) => chart.options.firstIndex === 0);
+  return view.charts.findLast((chart) => chart.options.unit === "A");
 }
 
 function cell(view, row, column) {
@@ -122,7 +122,7 @@ test('malformed telemetry cannot crash rendering or claim freshness/trust', () =
   assert.equal(cell(view, 1, 2), 'Stale / unavailable');
   assert.equal(view.elements.get('ICLK').style.color, 'var(--muted)');
   assert.equal(view.elements.get('svalChip').textContent, '--');
-  assert.equal(view.elements.get('socRing').style['--soc-angle'], '0deg');
+  assert.equal(view.elements.get('socRing').style['--soc-fill'], '0%');
   data.derived.shunts = 'bad';
   view.run(data);
   assert.equal(cell(view, 0, 1), 'Stale / unavailable');
@@ -561,7 +561,7 @@ test('unverified Central is read-only while Disconnect remains available', () =>
   assert.equal(view.elements.get('readRtc').disabled,true);
   assert.equal(view.elements.get('disconnect').disabled,false);
   assert.match(view.elements.get('connectionBadge').textContent,/Unverified/);
-  assert.match(view.elements.get('writeStatus').textContent,/Passive telemetry only/);
+  assert.match(view.elements.get('writeStatus').textContent,/Read-only access/);
 });
 
 test('verified Central preserves B-node actions while absent RTC capability blocks RTC writes', () => {
@@ -584,10 +584,11 @@ test('Info fallback uses verified identity and stays truthful when offline or un
   data.connection.controller_uid='001122aabbcc';
   data.command_control={server_polling:true,verified:true,capabilities:[]};
   view.run(data);
-  assert.equal(view.elements.get('infoChip').textContent,'Verified Central · central_v2_20261011 · 001122aabbcc');
+  assert.equal(view.elements.get('infoChip').textContent,'Verified');
+  assert.equal(view.elements.get('firmwareVersion').textContent,'central_v2_20261011');
   assert.doesNotMatch(view.elements.get('captureCapability').textContent,/RTC|protocol|transaction/i);
   data.telemetry.INFO='Controller boot information';view.run(data);
-  assert.equal(view.elements.get('infoChip').textContent,'Controller boot information');
+  assert.equal(view.elements.get('infoChip').textContent,'Verified');
   data.connection.verified=false;view.run(data);
   assert.equal(view.elements.get('infoChip').textContent,'Controller unverified · read-only');
   data.connection.connected=false;view.run(data);
@@ -611,12 +612,12 @@ test('V1 raw current is labelled honestly, holds through gaps and never borrows 
   vm.runInContext('state.auth={authenticated:true,role:"operator"}',view.context);
   view.run(data);
   assert.equal(currentChart(view).values[1],-1.23);
-  assert.equal(currentChart(view).options.yLabel,'Raw-shunt current');
-  assert.equal(view.elements.get('primaryCurrentHeading').textContent,'Raw-shunt current');
+  assert.equal(currentChart(view).options.yLabel,'Current');
+  assert.equal(view.elements.get('primaryCurrentHeading').textContent,'Current');
   assert.equal(view.elements.get('instantCurrentHeading').hidden,true);
-  assert.equal(view.elements.get('externalTemperature').hidden,false);
-  assert.equal(view.elements.get('TCLT').textContent,'External monitoring');
-  assert.equal(view.elements.get('TLCK').textContent,'External monitoring');
+  assert.equal(view.elements.get('externalTemperature').hidden,true);
+  assert.equal(view.elements.get('TCLT').textContent,'Unavailable');
+  assert.equal(view.elements.get('TLCK').textContent,'Unavailable');
   assert.equal(view.elements.get('readRtc').disabled,true);
   data.telemetry.SOUR.cfresh=false;
   data.telemetry.IINS=[0,999];
@@ -628,15 +629,47 @@ test('V1 raw current is labelled honestly, holds through gaps and never borrows 
   assert.match(cell(view,1,1),/held/);
 });
 
-test('V1 uncommissioned or unknown shunt never appears as healthy zero current', () => {
-  for (const change of [{commissioned:false},{shunt:null},{cfresh:false}]) {
+test('V1 missing selected shunt or freshness never appears as healthy zero current', () => {
+  for (const change of [{shunt:null},{cfresh:false}]) {
     const view=dashboard(), data=v1Snapshot();
     Object.assign(data.telemetry.SOUR,change);
     view.run(data);
     assert.equal(currentChart(view).values[1],null);
     assert.equal(cell(view,1,1),'Stale / unavailable');
-    if (change.commissioned===false) assert.match(view.elements.get('sourceStatus').textContent,/Uncommissioned/);
   }
+});
+
+test('selected fresh current remains visible with inhibited limits and expires on the dashboard', () => {
+  const view = dashboard(), data = v1Snapshot();
+  const now = Date.parse(data.updated_at.SOUR), advance = clock(view, now);
+  data.telemetry.SOUR.commissioned = false;
+  data.telemetry.CCLA = data.telemetry.DCLA = 0;
+  data.telemetry.SVAL = false;
+  data.derived.integration = {
+    connected_verified:true, observed_at:new Date(now).toISOString(),
+    current:{quality:"fresh", value_a:-1.23, valid_until:new Date(now + 1000).toISOString()}
+  };
+  view.run(data);
+  assert.equal(currentChart(view).values[1], -1.23);
+  assert.equal(cell(view, 1, 0), "Shunt 2");
+  assert.equal(view.elements.get("shuntAddress").textContent, "Shunt 2 (address 1)");
+  assert.equal(view.elements.get("IPCK").textContent, "-1.23 A");
+  assert.match(view.elements.get("sourceStatus").textContent, /Charge and discharge inhibited/);
+  assert.equal(view.elements.get("svalChip").textContent, "Untrusted");
+  advance(1100);
+  view.run(data, 'refreshAgeChips()');
+  assert.equal(view.elements.get("IPCK").textContent, "Unavailable");
+});
+
+test('measurement-only profile omits charge anchor action and guidance', () => {
+  const view = dashboard(), data = v1Snapshot();
+  vm.runInContext('state.auth={authenticated:true,role:"operator"}', view.context);
+  data.command_control.capabilities = ['id_nonce', 'txn_capa'];
+  view.run(data);
+  for (const id of ['socForm', 'anchorNote', 'reanchorNote']) assert.equal(view.elements.get(id).hidden, true);
+  data.command_control.capabilities.push('txn_psoc');
+  view.run(data);
+  assert.equal(view.elements.get('socForm').hidden, false);
 });
 
 test('geometry is firmware-backed, preview is parallel only, and direction never negates twice', () => {
@@ -686,9 +719,9 @@ test('Victron default is labelled separately from unavailable real temperature c
   const view=dashboard(), data=v1Snapshot();
   data.profile.features.victron_temperature_default_c=10;
   view.run(data);
-  assert.match(view.elements.get('victronTemperatureDefault').textContent,/configured default 10 °C/);
-  assert.match(view.elements.get('victronTemperatureDefault').textContent,/not a measured/);
-  assert.equal(view.elements.get('TCHT').textContent,'External monitoring');
+  assert.equal(view.elements.get('externalTemperature').hidden,false);
+  assert.equal(view.elements.get('victronTemperatureDefault').textContent,'10 °C · Configured');
+  assert.equal(view.elements.get('TCHT').textContent,'Unavailable');
 });
 
 test('Node-RED response watchdog starts at deploy and polls do not mask missing responses', () => {

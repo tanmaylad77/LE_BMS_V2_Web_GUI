@@ -1,4 +1,4 @@
-# LE BMS Central Web Dashboard — V1/V2
+# Loup Energy battery management dashboard
 
 Local dashboard for explicitly verified Central V1/V2 profiles at 115200 baud. V2 uses B-node voltage/temperature and cumulative-current nodes. Experimental V1 uses onboard BMIC voltage, legacy raw-shunt host integration and external temperature monitoring. Unknown models remain unverified. V1 is not pack-qualified merely because the dashboard can display it.
 
@@ -120,7 +120,7 @@ versioned integration data to Home Assistant, not browser-held values.
 Bench USB expectations are optional private metadata, not hardcoded identities.
 Create a private JSON mapping of supported instrument names to USB serials and
 load it with `python -m server.manage bench-usb /private/path/bench.json`.
-Unconfigured expectations show **unconfigured**; scans never open instruments.
+Debug lists configured instruments. Scans read USB metadata.
 Local commissioning evidence is preserved but excluded from public commits.
 
 ## Displayed Telemetry
@@ -144,11 +144,14 @@ Important scaling:
 - `IINS`: firmware mA, displayed as amps independently of `ISHN`.
 - `CAPA`: integer Ah; `TEMP`: tenths of a degree C, normalized to C.
 
-The shunt table covers CAN addresses 0..7. `ISHN`/`CFRESH` are the
+The shunt table labels channels Shunt 1 through Shunt 8. Debug shows the
+selected channel and its zero-based CAN address. A V1 measurement-only reader
+can display fresh current from its selected shunt while charge and discharge
+remain inhibited and SoC remains untrusted. On V2, `ISHN`/`CFRESH` are the
 cumulative-charge-derived current/freshness used by the controller for SoC and
 current safety. `IINS`/`IFRESH` are display/debug measurements; fresh instant
 current never restores stale cumulative current. The current chart shows the
-same available cumulative readings as the table and labels addresses 0..7.
+same available cumulative readings as the table.
 Live readings require a connected serial link, the channel's firmware freshness
 flag, and value/flag receipt timestamps no older than two seconds. Live
 availability expires on a periodic redraw even if telemetry stops. The chart and
