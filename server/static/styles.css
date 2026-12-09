@@ -801,7 +801,7 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 .source-status { margin-bottom: 12px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 
 .pack-settings, .charge-settings { display: grid; align-content: start; gap: 12px; }
-.settings-columns h3 { text-align: left; color: var(--text); }
+#page-settings .current-controls h3 { text-align: left; color: var(--text); }
 .geometry-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-items: end; }
 .geometry-form button { grid-column: 1 / -1; justify-self: start; }
 @media (max-width: 420px) { .geometry-form { grid-template-columns: minmax(0, 1fr); } }
