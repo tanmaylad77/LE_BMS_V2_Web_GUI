@@ -7,6 +7,9 @@ const path = require('node:path');
 function dashboard() {
   const elements = new Map();
   const element = () => ({
+    open:false, focused:false, animations:[],
+    showModal() { this.open=true; }, close() { this.open=false; }, focus() { this.focused=true; },
+    animate(frames) { this.animations.push(frames); },
     children: [], textContent: '', value: '', handlers: {}, dataset:{}, attributes:{},
     toggleAttribute(key,on) { if (on) this.attributes[key] = ""; else delete this.attributes[key]; },
     setAttribute(key,value) { this.attributes[key] = String(value); },
@@ -993,13 +996,13 @@ test('vertical plot gives zero and tiny currents visible markers, holds invalid 
   data.derived.shunts.push({cumulative_amps:250,cumulative_fresh:true});
   view.run(data);
   const svg = view.elements.get('currentChart');
-  const markerCount = cls => svg.children.filter(el => el.tag==='rect' && el.attributes.class===cls && el.attributes.height==='4').length;
-  assert.equal(markerCount('live-mark'),3);
-  assert.equal(svg.children.filter(el => el.textContent==='×').length,5);
+  const markerCount = cls => svg.children.filter(el => el.tag==='line' && el.attributes.class===cls).length;
+  assert.equal(markerCount('live-tip'),3);
+  assert.equal(svg.children.filter(el => el.textContent==='n/a').length,5);
   assert.ok(svg.children.some(el => el.textContent==='0.35'));
   assert.match(svg.attributes['aria-label'], /Shunt 1, 0.000 A · live/);
   data.derived.shunts[1].cumulative_fresh=false; view.run(data);
-  assert.equal(markerCount('held-mark'),1);
+  assert.equal(markerCount('held-tip'),1);
   assert.ok(svg.children.some(el => el.textContent==='held'));
   view.run(data,'clearAccount()');
   assert.equal(svg.children.length,0);
@@ -1154,7 +1157,7 @@ test('Read preserves the desired value and Review works while enabled without se
     assert.ok('data-unsent' in view.elements.get('limitCNAM').attributes);
   }
   assert.ok(!view.elements.get('protectionReview').hidden);
-  assert.match(view.elements.get('protectionStatus').textContent,/Disable operation before/);
+  assert.equal(view.elements.get('protectionBlock').textContent,'Disable operation before setting limits.');
   assert.deepEqual(calls,['GET+PRMS','GET+PRMS']);
   await vm.runInContext('protectionAction("save")',view.context);
   assert.equal(calls.length,2);
@@ -1229,4 +1232,76 @@ test('Set keeps verified operation history distinct from subsequent device obser
     if (result==='refresh failure') assert.match(view.elements.get('protectionReceipt').textContent,/Awaiting/);
     if (result==='unknown' || result==='unverified') assert.match(field,/Unverified edit/);
   }
+});
+
+test('fixed shunt scale, proportional tiny bars and pulses on new live stream receipts only', () => {
+  const view=dashboard(), data=snapshot();
+  const at=Date.parse(data.updated_at.ISHN), advance=clock(view,at);
+  data.derived.shunts[1].cumulative_amps=.35;
+  view.run(data);
+  const svg=view.elements.get('currentChart');
+  const bars=()=>svg.children.filter(el=>el.tag==='rect');
+  const ticks=svg.children.filter(el=>el.tag==='text' && el.attributes['text-anchor']==='end').map(el=>el.textContent);
+  assert.deepEqual(ticks,['-300','-150','0','150','300']);
+  assert.equal(Number(bars()[0].attributes.height),0);
+  assert.ok(Math.abs(Number(bars()[1].attributes.height)-.35/300*84)<1e-9);
+  assert.ok(bars().every(el=>el.animations.length===0));
+  advance(500);
+  data.updated_at.ISHN=new Date(at+500).toISOString(); view.run(data);
+  assert.ok(bars().every(el=>el.animations.length===1));
+  const drawn=bars()[1];
+  view.run(data);
+  assert.equal(bars()[1],drawn);
+  assert.equal(drawn.animations.length,1);
+  data.derived.shunts[1].cumulative_fresh=false; view.run(data);
+  assert.equal(bars()[1].animations.length,0);
+  data.derived.shunts[1].cumulative_fresh=true; view.run(data);
+  assert.equal(bars()[1].animations.length,0);
+  view.context.matchMedia=()=>({matches:true});
+  advance(500); data.updated_at.ISHN=new Date(at+1000).toISOString(); view.run(data);
+  assert.ok(bars().every(el=>el.animations.length===0));
+  data.derived.shunts[1].cumulative_amps=350;
+  view.run(data);
+  assert.equal(Number(bars()[1].attributes.height),84);
+  assert.match(svg.attributes['aria-label'],/350.000 A · live/);
+});
+
+test('protection chart keeps a 300 A axis after normal limits change', () => {
+  const view=dashboard(), data=settingsSnapshot();
+  for (const amps of [100,200]) {
+    Object.assign(data.telemetry.PRMS,{cnam:amps,csam:50,dnam:amps,dsam:50});
+    view.run(data);
+    const labels=view.elements.get('limitChart').children.filter(el=>el.tag==='text' &&
+      el.attributes['text-anchor']==='end' && /^\d+$/.test(el.textContent)).map(el=>el.textContent);
+    assert.deepEqual(labels,['0','100','200','300']);
+  }
+});
+
+test('closing the review or pressing Escape preserves the draft and invalidates Set', async () => {
+  const view=dashboard(); bindings(view);
+  view.context.fetch=async()=>({ok:true,json:async()=>({authenticated:false})});
+  await vm.runInContext('boot()',view.context);
+  const data=settingsSnapshot(), calls=[];
+  view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot); $("limitCNAM").value="190"; state.protection.edited.add("cnam"); render(snapshot)');
+  view.context.request=async(route,opts)=>{
+    if(route==='/api/state') return data;
+    const command=JSON.parse(opts.body).command;calls.push(command);
+    return {operation:{command,status:'confirmed'}};
+  };
+  for(const escape of [false,true]) {
+    await vm.runInContext('api=request; protectionAction("review")',view.context);
+    const dialog=view.elements.get('protectionReview');
+    assert.ok(dialog.open);
+    if(escape) {
+      let prevented=false;
+      dialog.handlers.cancel({preventDefault(){prevented=true;}});
+      assert.ok(prevented);
+    } else view.elements.get('closeProtection').handlers.click();
+    assert.equal(dialog.open,false);
+    assert.ok(view.elements.get('reviewProtection').focused);
+    assert.equal(view.elements.get('limitCNAM').value,'190');
+    await vm.runInContext('protectionAction("save")',view.context);
+    assert.ok(view.elements.get('saveProtection').disabled);
+  }
+  assert.deepEqual(calls,['GET+PRMS','GET+PRMS']);
 });

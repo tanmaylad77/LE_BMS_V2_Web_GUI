@@ -4,7 +4,7 @@ const state = {
   portsBusy: false, portsError: "", portEdited: false, recovery: { busy: false, error: "" },
   logBaseline: [], loginBusy: false, logoutPending: null,
   latest: null,
-  currentHold: null,
+  currentHold: null, currentPlotReceipts: null,
   settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(),
   viewLog: null,
   heatmapHover: null,
@@ -324,6 +324,7 @@ function clearAccount(message = "") {
   if (socket) socket.close();
   state.latest = null;
   state.currentHold = null;
+  state.currentPlotReceipts = null;
   clearProtection();
   state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
   for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
@@ -1432,37 +1433,53 @@ function renderShuntPlot(readings, stream) {
     const held = row[stream + "Held"];
     const status = !Number.isFinite(value) ? "Unavailable" :
       value.toFixed(3) + " A · " + (held ? "held · " + heldCurrentAge(row[stream + "At"]) : "live");
-    return {value, held, status};
+    return {value, held, status, at:row[stream + "At"]};
   });
   const width = svg.clientWidth || 480;
-  const signature = JSON.stringify([width, stream, rows]);
+  const key = JSON.stringify([state.currentHold?.key, stream]);
+  const previous = state.currentPlotReceipts;
+  const stamps = rows.map(r => r.at);
+  const receipt = state.latest?.updated_at?.[stream === "instant" ? "IINS" : "ISHN"];
+  const signature = JSON.stringify([width, key, receipt, rows]);
   if (svg.dataset.signature === signature) return;
   svg.dataset.signature = signature;
   svg.replaceChildren();
+  state.currentPlotReceipts = {key, receipt};
+  const newSample = previous?.key === key && receipt && (!previous.receipt || receipt > previous.receipt);
   const name = stream === "raw" ? "Shunt current" : stream === "instant" ? "Instantaneous current" : "Cumulative current";
   svg.setAttribute("aria-label", name + ". " + rows.map((r, i) => "Shunt " + (i + 1) + ", " + r.status).join(". ") + ".");
   svg.setAttribute("viewBox", `0 0 ${width} 260`);
-  const zero = 119, half = 65, left = 38, right = width - 8;
-  const extent = Math.max(1, ...rows.map(r => Math.abs(r.value || 0)));
+  const zero = 119, half = 84, left = 38, right = width - 8;
+  const extent = 300;
   const text = (value,x,y,anchor="middle") => svgPart(svg,"text",{x,y,"text-anchor":anchor,"font-size":12},value);
   text("Current (A)",4,16,"start");
-  for (const tick of [-1, 0, 1]) {
+  for (const tick of [-1, -.5, 0, .5, 1]) {
     const y = zero - tick * half;
     svgPart(svg, "line", {x1:left, x2:right, y1:y, y2:y, class:"grid-line"});
     text(String(Number((tick*extent).toFixed(3))),left-5,y+4,"end");
   }
   rows.forEach(({value, held}, i) => {
     const x = left + (right-left)*(i+.5)/rows.length;
-    text(String(i+1), x, 207);
+    text(String(i+1), x, 236);
     if (!Number.isFinite(value)) {
-      text("×",x,zero+4);
+      text("n/a",x,zero+4);
       return;
     }
-    const y = zero - value / extent * half;
-    svgPart(svg, "rect", {x:x-8,y:Math.min(zero,y),width:16,height:Math.max(2,Math.abs(y-zero)),
+    const y = zero - Math.max(-extent, Math.min(extent, value)) / extent * half;
+    const bar = svgPart(svg, "rect", {x:x-8, y:Math.min(zero,y), width:16, height:Math.abs(y-zero),
       class:held ? "held-mark" : "live-mark"});
-    svgPart(svg, "rect", {x:x-9,y:y-2,width:18,height:4,class:held ? "held-mark" : "live-mark"});
+    const tip = svgPart(svg, "line", {x1:x-8, x2:x+8, y1:y, y2:y, class:held ? "held-tip" : "live-tip"});
+    if (Math.abs(value) > extent) {
+      const offset = value > 0 ? 5 : -5;
+      svgPart(svg, "path", {d:`M${x-4},${y+offset} L${x},${y} L${x+4},${y+offset}`, fill:"none",
+        class:held ? "held-tip" : "live-tip"});
+    }
     const label = text(String(Number(value.toFixed(3))),x,value < 0 ? y+16 : y-7);
+    if (!held && stamps[i] === receipt && newSample && !globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      const pulse = {duration: 550, easing: "ease-out"};
+      bar.animate?.([{fill:"var(--chart-blue)"}, {fill:"var(--chart-fill)"}], pulse);
+      tip.animate?.([{stroke:"var(--text)"}, {stroke:"var(--chart-fill)"}], pulse);
+    }
     const slot = (right-left)/rows.length;
     if (label.textContent.length * 7 > slot-2) {
       label.setAttribute("textLength", slot-2);
@@ -1470,8 +1487,7 @@ function renderShuntPlot(readings, stream) {
     }
     if (held) text("held",x,value < 0 ? y-7 : y+16);
   });
-  text("Shunt", (left+right)/2, 227);
-  text("■ Live     □ Held     × Unavailable", (left+right)/2, 252);
+  text("Shunt", (left+right)/2, 254);
 
 }
 
@@ -1527,6 +1543,30 @@ function displayLimit(key, value) {
   return limitFields[key][1] === "V" ? (value / 1000).toFixed(3) : String(value);
 }
 
+function syncProtectionDialog(open) {
+  const dialog = $("protectionReview");
+  if (open) {
+    dialog.hidden = false;
+    if (!dialog.open) {
+      dialog.showModal();
+      $("closeProtection").focus();
+    }
+  } else {
+    if (dialog.open) {
+      dialog.close();
+      const target = $("reviewProtection").disabled ? $("readProtection") : $("reviewProtection");
+      target.focus();
+    }
+    dialog.hidden = true;
+  }
+}
+
+function dismissProtectionReview() {
+  state.protection.review = null;
+  $("saveProtection").disabled = true;
+  syncProtectionDialog(false);
+}
+
 function clearProtection() {
   state.protection = {identity: null, edited: new Set(), review: null, busy: false, message: "", editVersion: 0, unresolved: new Set()};
   for (const key of Object.keys(limitFields)) {
@@ -1542,7 +1582,8 @@ function clearProtection() {
   $("curveZones").hidden = true;
   $("protectionPanel").hidden = true;
   $("protectionChanges").replaceChildren();
-  $("protectionReview").hidden = true;
+  syncProtectionDialog(false);
+  $("protectionBlock").textContent = "";
   $("protectionStatus").textContent = "";
 }
 
@@ -1599,11 +1640,11 @@ function renderLimitPreview(params, invalidDraft = false) {
   $("dischargeZone").textContent = range(p.clcv, p.slcv);
   $("normalZone").textContent = range(p.slcv, p.shcv);
   $("chargeZone").textContent = range(p.shcv, p.chcv);
-  const max = Math.max(p.cnam, p.dnam);
+  const max = 300;
   svg.setAttribute("viewBox", `0 0 ${width} 172`);
   const left = 38, right = width - 12, top = 44, bottom = 132;
   const x = mv => left + (mv - p.clcv) / (p.chcv - p.clcv) * (right-left);
-  const y = amps => bottom - amps / max * (bottom-top);
+  const y = amps => bottom - Math.max(0, Math.min(max, amps)) / max * (bottom-top);
   const label = (value, x, y, anchor = "middle") => svgPart(svg, "text", {x, y, "text-anchor":anchor, "font-size":12}, value);
   const line = (x1, y1, x2, y2, cls) => svgPart(svg, "line", {x1,y1,x2,y2,class:cls});
   svg.setAttribute("aria-label", `Voltage-only draft limits. Discharge tapers below ${p.slcv/1000} V from ${p.dsam} A to zero at ${p.clcv/1000} V. Charge tapers above ${p.shcv/1000} V from ${p.csam} A to zero at ${p.chcv/1000} V. Normal limits: ${p.cnam} A charge, ${p.dnam} A discharge.`);
@@ -1625,7 +1666,7 @@ function renderLimitPreview(params, invalidDraft = false) {
   ]) {
     svgPart(svg, "rect", {x:x(low), y:top, width:x(high)-x(low), height:bottom-top, ...paint});
   }
-  for (const at of [0, Math.round(max/2), max]) {
+  for (const at of [0, 100, 200, max]) {
     line(left, y(at), right, y(at), "grid-line");
     label(String(at), left-6, y(at)+4, "end");
   }
@@ -1745,11 +1786,13 @@ function renderProtection(snapshot) {
   const repair = atomic && actual?.fault === 1 && !!draft.changes;
   $("reviewProtection").disabled = !canEdit || (!draft.changes?.length && !repair);
   $("discardProtection").disabled = !operator || editor.busy || !editor.edited.size;
-  $("protectionReview").hidden = !editor.review;
+  $("modalProgress").textContent = editor.review && editor.busy ? "Setting limits…" : "";
+  $("protectionBlock").textContent = editor.review ? (enabled ? "Disable operation before setting limits." : block) : "";
+  syncProtectionDialog(!!editor.review);
   $("saveProtection").disabled = !canEdit || !editor.review || !!block;
   const status = !atomic ? "Read-only controller settings." : !actual ? "Waiting for controller settings." :
     actual.fault ? "Device reports a settings storage fault." : "";
-  const hint = editor.busy ? "" : draft.error && editor.edited.size ? draft.error : editor.review ? block : "";
+  const hint = editor.busy ? "" : draft.error && editor.edited.size ? draft.error : "";
   $("protectionStatus").textContent = [status, editor.message, hint].filter(Boolean).join(" ");
 }
 
@@ -1758,7 +1801,7 @@ async function protectionAction(action) {
   if (!editor || editor.busy) return;
   const button = action === "read" ? "readProtection" : action === "review" ? "reviewProtection" : "saveProtection";
   renderProtection(state.latest);
-  if (editor !== state.protection || $(button).disabled) return;
+  if (editor !== state.protection || $(button).disabled || (action === "save" && !$("protectionReview").open)) return;
   const reviewed = editor.review;
   const version = editor.editVersion;
   const previous = state.latest.telemetry?.PRMS;
@@ -2072,6 +2115,11 @@ async function boot() {
   $("readProtection").addEventListener("click", () => protectionAction("read"));
   $("protectionForm").addEventListener("submit", event => { event.preventDefault(); protectionAction("review"); });
   $("saveProtection").addEventListener("click", () => protectionAction("save"));
+  $("closeProtection").addEventListener("click", dismissProtectionReview);
+  $("protectionReview").addEventListener("cancel", event => {
+    event.preventDefault();
+    dismissProtectionReview();
+  });
   $("discardProtection").addEventListener("click", () => {
     const editor = state.protection;
     editor.edited.clear(); editor.unresolved.clear(); editor.confirmedDraft = null; editor.editVersion++; editor.review = null; editor.message = "";

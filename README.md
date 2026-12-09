@@ -6,6 +6,8 @@ The **Settings** page shows controller protection limits, pack geometry, current
 
 Documentation: [index](docs/INDEX.md), [access and command handling](docs/ACCESS_AND_COMMANDS.md). Detailed commissioning evidence is retained locally, outside public Git history.
 
+The Dashboard shunt plot uses a fixed −300 to +300 A scale. Each fresh stream report briefly highlights the live channels, including equal-valued readings. Reduced-motion preferences suppress the pulse. A cap marks each measured value, dashed marks indicate held readings, and **n/a** identifies unavailable channels. Values beyond the scale retain their numeric labels at the chart edge.
+
 ## Setup
 
 Use Python **3.10 or newer** (validated here with Python 3.12). macOS's system

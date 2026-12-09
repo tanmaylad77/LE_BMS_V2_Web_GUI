@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>LOUP ENERGY | Battery Management System</title>
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=19" />
+    <link rel="stylesheet" href="/static/styles.css?v=20" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
       <div class="brand">
         <img src="/static/loup-energy.svg" alt="" />
-        <div><h1>LOUP ENERGY</h1><p>Battery Management System</p></div>
+        <div><h1>LOUP ENERGY</h1><p>Battery Management Portal</p></div>
       </div>
       <form id="loginForm">
         <label>Username <input id="loginName" autocomplete="username" required /></label>
@@ -191,11 +191,6 @@
                 <button id="reviewProtection" type="submit" disabled>Review changes</button>
                 <button id="discardProtection" type="button" class="secondary" disabled>Discard edits</button>
               </div>
-              <div id="protectionReview" hidden>
-                <h3>Review changes</h3>
-                <ul id="protectionChanges"></ul>
-                <button id="saveProtection" type="button" disabled>Set on device</button>
-              </div>
               <p id="protectionResult" class="muted" role="status"></p>
               <p id="protectionStatus" role="status" class="muted"></p>
             </form>
@@ -212,6 +207,18 @@
           </div>
 
         </section>
+        <dialog id="protectionReview" aria-labelledby="protectionReviewTitle" hidden>
+          <h2 id="protectionReviewTitle">Review changes</h2>
+          <ul id="protectionChanges"></ul>
+          <p id="modalProgress" role="status"></p>
+          <div class="review-footer">
+            <button id="closeProtection" type="button" class="secondary" autofocus>Close</button>
+            <div class="review-set">
+              <p id="protectionBlock" class="error-text" role="status"></p>
+              <button id="saveProtection" type="button" aria-describedby="protectionBlock" disabled>Set on device</button>
+            </div>
+          </div>
+        </dialog>
         <p id="settingsWriteStatus" class="muted" role="status"></p>
         <section id="operationSettings" class="panel" hidden>
           <h3>Charge and discharge</h3>
@@ -379,6 +386,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=30"></script>
+    <script src="/static/app.js?v=31"></script>
   </body>
 </html>
