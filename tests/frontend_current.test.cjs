@@ -1019,6 +1019,10 @@ test('voltage-only preview matches integer tapers, threshold steps, cutoffs and 
   const svg = view.elements.get('limitChart');
   assert.equal(svg.children.filter(el=>el.tag==='path').length,2);
   assert.equal(view.elements.get('normalZone').textContent,'3.150–3.400 V');
+  const patterns = svg.children.find(el => el.tag === 'defs').children;
+  const fills = svg.children.filter(el => el.tag === 'rect').map(el => el.attributes.fill || el.attributes.class);
+  assert.deepEqual(fills, ['url(#dischargeHatch) var(--limit-zone-fallback)', 'normal-zone', 'url(#chargeDots) var(--limit-zone-fallback)']);
+  assert.deepEqual(patterns.map(el => [el.attributes.id, el.children[0].tag]), [['dischargeHatch','path'], ['chargeDots','circle']]);
   const path = () => svg.children.find(el=>el.tag==="path" && el.attributes.class==="limit-line charge-line").attributes.d;
   const oldPath = path();
   view.run(data,'$("limitSHCV").value="3.425"; state.protection.edited.add("shcv"); renderProtection(snapshot)');
@@ -1110,7 +1114,7 @@ test('controller changes clear Settings feedback and discard late command result
 test('applicable fields and native required constraints follow the verified profile', () => {
   const view = dashboard(), thermal = {};
   const html = fs.readFileSync(path.join(__dirname, '../server/static/index.html'), 'utf8');
-  assert.match(html, /id="controllerTitle">Battery management</);
+  assert.match(html, /id="controllerTitle">Battery Management System</);
   const required = [...html.matchAll(/<input type="number" id="limit([A-Z]{4})"[^>]+required/g)].map(match => match[1]);
   assert.equal(required.length,10);
   view.context.document.querySelectorAll = selector => selector === '.temperature-settings' ? [thermal] : [];

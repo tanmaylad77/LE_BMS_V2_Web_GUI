@@ -1614,8 +1614,16 @@ function renderLimitPreview(params, invalidDraft = false) {
     label(name, start+21, 14, "start");
   }
   label("Current (A)", 4, 33, "start");
-  for (const [low, high, cls] of [[p.clcv,p.slcv,"discharge-zone"],[p.slcv,p.shcv,"normal-zone"],[p.shcv,p.chcv,"charge-zone"]]) {
-    svgPart(svg, "rect", {x:x(low), y:top, width:x(high)-x(low), height:bottom-top, class:cls, opacity:.12});
+  const defs = svgPart(svg, "defs", {});
+  const tile = id => svgPart(defs, "pattern", {id, patternUnits:"userSpaceOnUse", width:6, height:6});
+  svgPart(tile("dischargeHatch"), "path", {d:"M-1,1 L1,-1 M0,6 L6,0 M5,7 L7,5", fill:"none", class:"discharge-hatch"});
+  svgPart(tile("chargeDots"), "circle", {cx:3, cy:3, r:1.2, class:"charge-dot"});
+  for (const [low, high, paint] of [
+    [p.clcv, p.slcv, {fill:"url(#dischargeHatch) var(--limit-zone-fallback)"}],
+    [p.slcv, p.shcv, {class:"normal-zone"}],
+    [p.shcv, p.chcv, {fill:"url(#chargeDots) var(--limit-zone-fallback)"}],
+  ]) {
+    svgPart(svg, "rect", {x:x(low), y:top, width:x(high)-x(low), height:bottom-top, ...paint});
   }
   for (const at of [0, Math.round(max/2), max]) {
     line(left, y(at), right, y(at), "grid-line");
