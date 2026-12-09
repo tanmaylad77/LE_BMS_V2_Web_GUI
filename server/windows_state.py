@@ -55,6 +55,10 @@ def _check_acl(path, user, *, ancestor=False, directory=False, sidecar=False):
         if kind != security.ACCESS_ALLOWED_ACE_TYPE:
             raise ValueError('Unsupported Windows ACL on the private state path.')
         sid = security.ConvertSidToStringSid(fields[-1])
+        if ancestor and sid == 'S-1-3-4':
+            # OWNER RIGHTS applies to the object's current owner. Python 3.13
+            # uses it for mkdir(0o700). The owner was validated above.
+            sid = owner
         if sid == user and flags & inherit == inherit and mask & rights.FILE_ALL_ACCESS == rights.FILE_ALL_ACCESS:
             inheritable_user = True
         if sid not in trusted and (not ancestor or mask & replace):

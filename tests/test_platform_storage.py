@@ -44,6 +44,28 @@ def test_posix_owner_modes_and_database_symlink(tmp_path):
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows ACLs')
+@pytest.mark.parametrize(('owner', 'additional_grant', 'accepted'), [
+    ('BA', '', True),
+    ('S-1-5-21-1-2-3-1001', '', True),
+    ('S-1-5-21-1-2-3-1002', '', False),
+    ('BA', '(A;OICI;FA;;;WD)', False),
+])
+def test_windows_ancestor_owner_rights(monkeypatch, tmp_path, owner, additional_grant, accepted):
+    import win32security as security
+    from server import windows_state
+
+    user = 'S-1-5-21-1-2-3-1001'
+    acl = f'O:{owner}D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA){additional_grant}'
+    descriptor = security.ConvertStringSecurityDescriptorToSecurityDescriptor(acl, 1)
+    monkeypatch.setattr(windows_state, '_descriptor', lambda path: descriptor)
+    if accepted:
+        windows_state._check_acl(tmp_path, user, ancestor=True)
+    else:
+        with pytest.raises(ValueError, match='trusted owner|Unsafe Windows ACL'):
+            windows_state._check_acl(tmp_path, user, ancestor=True)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows ACLs')
 @pytest.mark.parametrize('filename', ['access.sqlite3', 'service.lock', 'access.sqlite3-journal'])
 def test_windows_state_rejects_broad_acl_before_using_database(tmp_path, filename):
     import win32security as security
