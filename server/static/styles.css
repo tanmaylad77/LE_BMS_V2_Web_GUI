@@ -891,3 +891,19 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
   .geometry-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .geometry-form label:first-child { grid-column: 1 / -1; }
 }
+
+#page-settings.active { display: grid; gap: 16px; }
+#page-settings .panel { display: grid; gap: 16px; padding: clamp(16px, 2vw, 26px); }
+#page-settings label { display: grid; gap: 4px; color: var(--muted); font-size: .85rem; }
+#page-settings input, #page-settings select { min-width: 0; width: 100%; }
+#page-settings fieldset { margin: 0; min-width: 0; padding: 12px; border: 1px solid var(--line); display: grid; gap: 10px; align-content: start; }
+#page-settings legend { padding: 0 4px; font-weight: 600; }
+.protection-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 12px; }
+#protectionForm, #protectionReview { display: grid; gap: 16px; }
+#protectionReview { border-top: 1px solid var(--line); padding-top: 14px; justify-items: start; }
+#protectionChanges { padding-left: 20px; }
+#page-settings p:empty { display: none; }
+@media (max-width: 600px) {
+  .page-nav { flex-wrap: wrap; }
+  #page-settings .command-form { grid-template-columns: minmax(0, 1fr); }
+}

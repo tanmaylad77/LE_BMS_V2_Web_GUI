@@ -5,6 +5,7 @@ from collections import OrderedDict
 import re
 import time
 import uuid
+from .protection import parse_payload, MAX_REV, LEGACY_KEYS, LEGACY_TEMP_KEYS
 from .commands import normalize_command
 from .transactions import WRITE_CAPS, parse_ack
 from .telemetry_parser import parse_telemetry_line
@@ -26,9 +27,11 @@ def valid_observation(line, key):
         if not re.fullmatch(r'[0-9]{1,9}', raw):
             return False
         return 1 <= int(raw) <= 2000 if key == 'CAPA' else 0 <= int(raw) <= (10000 if key == 'PSOC' else 200000)
+    if key in LEGACY_KEYS + LEGACY_TEMP_KEYS:
+        return type(parsed.value) is int and -32768 <= parsed.value <= 32767
     if key in {'SDIR', 'OPER'}:
         return type(parsed.value) is int and parsed.value in (0, 1)
-    if key in {'PCFG', 'SOUR', 'C2DG'}:
+    if key in {'PCFG', 'SOUR', 'C2DG', 'PRMS'}:
         return isinstance(parsed.value, dict)
     if key in {'RTCT', 'RTCS'}:
         return True  # Parser validates complete shape and range.
@@ -103,13 +106,24 @@ class Broker:
                 return None
         if self.blocked:
             return 'Writes paused: read current state and explicitly acknowledge the uncertain outcome.'
+        if command.startswith('SET+PRMS='):
+            proposal = parse_payload(command.partition('=')[2])
+            state = self.hub.state
+            actual = state.telemetry.get('PRMS')
+            if (not getattr(self.hub, 'requires_verification', False) or not self.hub.protocol
+                    or state.profile.protection_profile != proposal['profile'] or 'txn_prms' not in self.hub.protocol['caps']):
+                return 'This controller does not support the requested protection settings.'
+            if not actual or proposal['rev'] != actual['rev'] or actual['rev'] == MAX_REV:
+                return 'Read the current settings and review your changes again.'
+            if not state.protection_save_until():
+                return 'Read current settings and inhibit charge and discharge before saving.'
         if command == 'SET+OPER=1' and not self.hub.state.operation_status()['enable_until']:
             return 'Enable requires fresh inhibited state and ready controller inputs.'
         return None
 
     def submit(self, text, actor, token=None):
         command = normalize_command(text).text
-        if command.startswith('SET+OPER=') and (token is None or not self.authorize(token)):
+        if command.startswith(('SET+OPER=', 'SET+PRMS=')) and (token is None or not self.authorize(token)):
             raise RuntimeError('Operation requires an active operator session.')
         if getattr(self.hub, "requires_verification", False):
             if not self.hub.state.profile.supports_command(command):
@@ -159,6 +173,16 @@ class Broker:
         if not op or not self.waiter or self.waiter.done() or op['generation'] != self.generation or time.monotonic() < op['_sent_monotonic']:
             return
         cmd = op['command']
+        if op.get('_readback'):
+            parsed = parse_telemetry_line(line)
+            if parsed.key != 'PRMS' or parsed.level != 'ok':
+                return
+            expected = op['_readback']
+            if all(parsed.value.get(k) == v for k, v in expected.items()) and parsed.value['fault'] == 0:
+                self.waiter.set_result(('confirmed', 'Settings saved and verified against controller readback.', line))
+            else:
+                self.waiter.set_result(('uncertain', 'Controller readback differs from the acknowledged settings.', line))
+            return
         transaction = op.get('_transaction')
         if transaction:
             ack = parse_ack(line, transaction)
@@ -178,6 +202,10 @@ class Broker:
         match = None
         if cmd == 'GET+SOUR' and not self.hub.state.profile.matches_source(parse_telemetry_line(line).value):
             return
+        if cmd == 'GET+PRMS':
+            result = parse_telemetry_line(line)
+            if result.key != 'PRMS' or result.level != 'ok' or result.value['profile'] != self.hub.state.profile.protection_profile:
+                return
         if cmd.startswith('GET+') and valid_observation(line, cmd[4:]):
             match = ('confirmed', 'Fresh observed state; query attribution and persistence are not established.', line)
             self.observed[cmd[4:]] = time.monotonic()
@@ -240,10 +268,13 @@ class Broker:
                         wire = f"SET+TXN1={transaction['boot']},{transaction['id']},{key},{value}\r\n".encode()
                     else:
                         wire = normalize_command(op['command']).wire_text()
-                    if key in {'OPER', 'SDIR', 'PCFG', 'CAPA'} and op['command'].startswith('SET+') and self.hub.state.profile.operation_supported:
+                    if key in {'OPER', 'SDIR', 'PCFG', 'CAPA', 'PRMS'} and op['command'].startswith('SET+') and self.hub.state.profile.operation_supported:
                         self.hub.state.forget('OPER', 'C2DG')
                         self.observed.pop('OPER', None)
                         self.observed.pop('C2DG', None)
+                    if key == 'PRMS' and op['command'].startswith('SET+'):
+                        self.hub.state.forget('PRMS')
+                        self.observed.pop('PRMS', None)
                     self.current = op
                     self.waiter = asyncio.get_running_loop().create_future()
                     op['sent_at'] = time.time()
@@ -255,6 +286,17 @@ class Broker:
                         await asyncio.wait_for(self.hub.transport.write(wire), self.timeout)
                         self.hub.state.note_tx(op['command'])
                         status, detail, reply = await asyncio.wait_for(self.waiter, self.timeout)
+                        if key == 'PRMS' and op.get('_transaction') and status == 'confirmed' and self.generation == op['generation']:
+                            op['acknowledgement'] = reply
+                            proposal = parse_payload(value)
+                            proposal['rev'] += 1
+                            op['_readback'] = proposal
+                            self.waiter = asyncio.get_running_loop().create_future()
+                            await asyncio.wait_for(self.hub.transport.write(b'GET+PRMS\r\n'), self.timeout)
+                            self.hub.state.note_tx('GET+PRMS')
+                            status, detail, reply = await asyncio.wait_for(self.waiter, self.timeout)
+                            if status == 'confirmed':
+                                self.observed['PRMS'] = time.monotonic()
                     except (TimeoutError, RuntimeError, OSError) as exc:
                         status, detail, reply = 'uncertain', 'Outcome unknown after transport attempt: ' + (str(exc) or 'response timeout'), None
                         op.pop('scopes', None)
@@ -275,12 +317,15 @@ class Broker:
                 self.current = self.waiter = None
                 op.pop('_sent_monotonic', None)
                 op.pop('_transaction', None)
+                op.pop('_readback', None)
                 self.queue.task_done()
 
     def acknowledge(self, actor):
         now = time.monotonic()
         required = self.hub.state.profile.reconcile_keys
         recent = all(key in self.observed and 0 <= now - self.observed[key] <= RECONCILE_MAX_AGE for key in required)
+        if self.hub.state.profile.protection_profile and not self.hub.state.fresh_until('PRMS', RECONCILE_MAX_AGE):
+            recent = False
         if self.hub.state.profile.operation_reads:
             state = self.hub.state.operation_status()
             if self.hub.state.profile.operation_supported and state['permission'] is None:

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import math
 import re
 from typing import Any
+from .protection import parse_snapshot
 from .commands import RTC_MIN_EPOCH, RTC_MAX_EPOCH
 
 
@@ -183,6 +184,11 @@ def parse_telemetry_line(line: str) -> ParsedLine:
 
     if key == "BOOT":
         parsed_value = _parse_boot(value)
+    elif key == "PRMS":
+        try:
+            parsed_value = parse_snapshot(value)
+        except ValueError:
+            return ParsedLine(raw=raw, level="warning", key=key)
     elif key == "C2DG":
         limits = {"init": 1, "batch": 1, "zero": 1, "mode": 255, "eflg": 255, "tec": 255,
                   "rec": 255, "txctrl": 255, "intf": 255, "driver": 255, "errors": 0xffffffff}

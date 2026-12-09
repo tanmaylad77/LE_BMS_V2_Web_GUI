@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from .protection import parse_payload, LEGACY_KEYS, LEGACY_TEMP_KEYS
 from .profiles import CENTRAL_V2_ALLOWED_COMMANDS
 
 
@@ -19,17 +20,26 @@ class SerialCommand:
     text: str
 
     def wire_text(self) -> bytes:
-        if self.text.startswith("SET+OPER="):
-            raise CommandError("Operation requires a correlated transaction.")
+        if self.text.startswith(("SET+OPER=", "SET+PRMS=")):
+            raise CommandError("This write requires a correlated transaction.")
         return f"{self.text}\r\n".encode("utf-8")
 
 
 def normalize_command(text: str) -> SerialCommand:
+    if text.strip().upper().startswith("SET+PRMS="):
+        payload = text.partition('=')[2]
+        try:
+            parse_payload(payload)
+        except ValueError as exc:
+            raise CommandError(str(exc)) from exc
+        return SerialCommand("SET+PRMS=" + payload)
     command = text.strip().upper()
     if not command:
         raise CommandError("Command is empty.")
 
-    if command in {"GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG"}:
+    if command.startswith("GET+") and command[4:] in LEGACY_KEYS + LEGACY_TEMP_KEYS:
+        return SerialCommand(command)
+    if command in {"GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG", "GET+PRMS"}:
         return SerialCommand(command)
     if re.fullmatch(r"SET\+(?:SDIR|OPER)=[01]", command):
         return SerialCommand(command)

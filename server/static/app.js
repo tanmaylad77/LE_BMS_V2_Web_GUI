@@ -213,7 +213,7 @@ function renderProfile(snapshot) {
   $("shuntAddress").textContent = Number.isInteger(source?.shunt) ? `Shunt ${source.shunt + 1} (address ${source.shunt})` : "Unavailable";
   $("sourceDetails").hidden = snapshot.connection?.verified !== true;
   const shuntDebugAvailable = !snapshot.profile?.commands || snapshot.profile.commands.includes("GET+CDBG");
-  $("shuntDiagnostics").hidden = $("readShuntDiagnostics").hidden = !shuntDebugAvailable;
+  $("shuntDiagnosticPanel").hidden = $("shuntDiagnostics").hidden = $("readShuntDiagnostics").hidden = !shuntDebugAvailable;
   $("firmwareVersion").textContent = snapshot.connection?.firmware || "Unavailable";
   $("deviceIdentity").textContent = snapshot.connection?.controller_uid || "Unavailable";
   $("currentSource").textContent = raw ? "Legacy shunt" : "Cumulative shunt";
@@ -276,6 +276,7 @@ function clearAccount(message = "") {
   if (socket) socket.close();
   state.latest = null;
   state.currentHold = null;
+  clearProtection();
   state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
   for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
   state.viewLog = null;
@@ -393,6 +394,7 @@ function render(snapshot) {
   state.latest = snapshot;
   renderProfile(snapshot);
   renderPackSettings(snapshot);
+  renderProtection(snapshot);
   alignPortSelection();
   const telemetry = snapshot.telemetry || {};
   const connection = snapshot.connection || {};
@@ -1079,7 +1081,7 @@ function refreshAgeChips() {
   renderAgeChip("voltageAge", updatedAt.VCEL);
   if (state.latest && !(state.latest.derived?.cells || []).some(cell => !cell.stale)) $("voltageAge").textContent = "No valid cells";
   renderAgeChip("tempAge", updatedAt.TEMP);
-  if (state.latest) { renderProfile(state.latest); renderCurrent(state.latest); }
+  if (state.latest) { renderProfile(state.latest); renderCurrent(state.latest); renderProtection(state.latest); }
   if (state.latest) renderBNode(state.latest.derived?.b_node || {}, state.latest);
   if (state.latest) renderRtc(state.latest);
   applyPermissions();
@@ -1418,6 +1420,160 @@ function renderCurrent(snapshot) {
   }
 }
 
+const limitFields = {
+  slcv: ["Low cell threshold", "V"], shcv: ["High cell threshold", "V"],
+  cnam: ["Normal charge current", "A"], csam: ["Taper charge current", "A"],
+  dnam: ["Normal discharge current", "A"], dsam: ["Taper discharge current", "A"],
+  dstl: ["Lower discharge temperature", "°C"], dsth: ["Upper discharge temperature", "°C"],
+  cstl: ["Lower charge temperature", "°C"], csth: ["Upper charge temperature", "°C"],
+};
+
+function protectionKeys(profile) {
+  return Object.keys(limitFields).filter(key => profile === "v2" || limitFields[key][1] !== "°C");
+}
+
+function displayLimit(key, value) {
+  return limitFields[key][1] === "V" ? (value / 1000).toFixed(3) : String(value);
+}
+
+function clearProtection() {
+  state.protection = {identity: null, edited: new Set(), review: null, busy: false, message: ""};
+  for (const key of Object.keys(limitFields)) $("limit" + key.toUpperCase()).value = "";
+  for (const id of ["voltageCutoffs","chargeCutoff","dischargeCutoff","chargeTempCutoffs","dischargeTempCutoffs"]) $(id).textContent = "";
+  $("protectionPanel").hidden = true;
+  $("protectionChanges").replaceChildren();
+  $("protectionReview").hidden = true;
+  $("protectionStatus").textContent = "";
+}
+
+function protectionDraft(actual) {
+  const keys = protectionKeys(actual.profile);
+  const values = {};
+  for (const key of keys) {
+    const text = $("limit" + key.toUpperCase()).value;
+    const volts = limitFields[key][1] === "V";
+    if (!(volts ? /^\d+(\.\d{1,3})?$/ : /^-?\d+$/).test(text))
+      return {error: volts ? "Enter cell voltages to at most three decimal places." : "Enter whole amperes and degrees."};
+    values[key] = volts ? Math.round(Number(text) * 1000) : Number(text);
+  }
+  const v = values;
+  if (!(actual.clcv < v.slcv && v.slcv < v.shcv && v.shcv < actual.chcv))
+    return {error: "Cell voltage thresholds must increase between the fixed cutoffs."};
+  if (!(0 <= v.csam && v.csam < v.cnam && v.cnam <= actual.cmax &&
+        0 <= v.dsam && v.dsam < v.dnam && v.dnam <= actual.dmax))
+    return {error: "Each taper limit must be below its normal limit and within the displayed current range."};
+  if (actual.profile === "v2" && !(actual.dctl < v.dstl && v.dstl < v.dsth && v.dsth < actual.dcth &&
+      actual.cctl < v.cstl && v.cstl < v.csth && v.csth < actual.ccth))
+    return {error: "Temperature thresholds must increase between the fixed cutoffs."};
+  const changes = keys.filter(key => values[key] !== actual[key]);
+  return {changes, values, payload: [actual.profile, actual.rev, ...keys.map(key => values[key])].join(":")};
+}
+
+function protectionBaseline(actual) {
+  return actual ? [actual.profile, actual.rev, actual.fault, ...protectionKeys(actual.profile).map(key => actual[key])].join(":") : null;
+}
+
+function renderProtection(snapshot) {
+  const features = controllerFeatures(snapshot);
+  const legacy = features.legacy_parameter_reads || [];
+  const schema = features.protection || (legacy.length ? (features.temperature_source === "b_nodes" ? "v2" : "v1") : null);
+  const verified = snapshot.connection?.verified === true && snapshot.connection.connected && !snapshot.connection.disconnecting;
+  const identity = JSON.stringify([state.sessionEpoch, snapshot.connection?.last_connected_at,
+    snapshot.command_control?.generation, snapshot.connection?.controller_uid, schema, verified]);
+  if (state.protection?.identity !== identity) {
+    clearProtection();
+    state.protection.identity = identity;
+  }
+  $("protectionPanel").hidden = !schema || !verified;
+  if (!schema) return;
+  const editor = state.protection;
+  const atomic = !!features.protection;
+  const actual = !verified ? null : atomic ? (snapshot.telemetry?.PRMS?.profile === schema ? snapshot.telemetry.PRMS : null)
+    : Object.fromEntries(legacy.filter(key => Number.isInteger(snapshot.telemetry?.[key])).map(key => [key.toLowerCase(), snapshot.telemetry[key]]));
+  for (const fieldset of document.querySelectorAll(".temperature-settings")) fieldset.hidden = schema !== "v2";
+  const operator = state.auth?.authenticated && ["operator", "admin"].includes(state.auth.role);
+  const canEdit = atomic && operator && actual && !editor.busy;
+  for (const key of protectionKeys(schema)) {
+    const input = $("limit" + key.toUpperCase());
+    input.disabled = !canEdit;
+    if (!editor.edited.has(key)) input.value = Number.isInteger(actual?.[key]) ? displayLimit(key, actual[key]) : "";
+  }
+  $("voltageCutoffs").textContent = actual?.clcv != null && actual?.chcv != null ? `Fixed cutoffs · ${(actual.clcv / 1000).toFixed(3)}–${(actual.chcv / 1000).toFixed(3)} V per cell` : "";
+  $("chargeCutoff").textContent = !atomic && actual?.ccam != null ? `Fixed cutoff · ${actual.ccam} A` : actual?.cmax != null ? `Current range · ${actual.ccam}–${actual.cmax} A` : "";
+  $("dischargeCutoff").textContent = !atomic && actual?.dcam != null ? `Fixed cutoff · ${actual.dcam} A` : actual?.dmax != null ? `Current range · ${actual.dcam}–${actual.dmax} A` : "";
+  for (const [id, low, high] of [["chargeTempCutoffs","cctl","ccth"],["dischargeTempCutoffs","dctl","dcth"]])
+    $(id).textContent = actual?.[low] != null && actual[high] != null ? `Fixed cutoffs · ${actual[low]}–${actual[high]} °C` : "";
+  const draft = atomic && actual ? protectionDraft(actual) : {};
+  if (editor.review && (draft.payload !== editor.review.payload || protectionBaseline(actual) !== editor.review.baseline)) {
+    editor.review = null;
+    editor.message = "Settings changed. Review your edits again.";
+  }
+  const paused = snapshot.command_control?.writes_paused === true;
+  const fresh = Date.now() < Date.parse(snapshot.derived?.protection_save_until);
+  $("readProtection").disabled = !operator || !verified || editor.busy;
+  $("reviewProtection").hidden = $("discardProtection").hidden = !atomic;
+  const repair = atomic && actual?.fault === 1 && !!draft.changes;
+  $("reviewProtection").disabled = !canEdit || paused || (!draft.changes?.length && !repair);
+  $("discardProtection").disabled = !canEdit || !editor.edited.size;
+  $("protectionReview").hidden = !editor.review;
+  $("saveProtection").disabled = !canEdit || paused || !editor.review || !fresh || actual.rev >= 0xffffffff;
+  const status = editor.message || (!atomic ? "Read-only controller settings." : !actual ? "Waiting for controller settings." :
+    actual.fault ? "Controller settings fault." : "");
+  const hint = (editor.edited.size || repair) && (draft.error || (paused ? "Writes paused. Review the controller state." :
+    !fresh ? "Saving requires a recent settings read and inhibited charge and discharge." : ""));
+  $("protectionStatus").textContent = [status, hint].filter(Boolean).join(" ");
+}
+
+async function protectionAction(action) {
+  const editor = state.protection;
+  if (!editor || editor.busy) return;
+  const button = action === "read" ? "readProtection" : action === "review" ? "reviewProtection" : "saveProtection";
+  if ($(button).disabled) return;
+  const reviewed = editor.review;
+  editor.busy = true;
+  editor.message = "";
+  renderProtection(state.latest);
+  try {
+    const command = action === "save" ? "SET+PRMS=" + reviewed.payload : "GET+PRMS";
+    const features = controllerFeatures();
+    const commands = !features.protection && action === "read" ? features.legacy_parameter_reads.map(key => "GET+" + key) : [command];
+    for (const request of commands) {
+      if (state.protection !== editor) return;
+      await api("/api/command", {method: "POST", body: JSON.stringify({command: request})});
+    }
+    if (state.protection !== editor) return;
+    const snapshot = await api("/api/state");
+    if (state.protection !== editor) return;
+    render(snapshot);
+    if (state.protection !== editor) return;
+    const actual = state.latest.telemetry?.PRMS;
+    if (action === "save") {
+      editor.review = null;
+      editor.edited.clear();
+      editor.message = "Settings saved and verified.";
+    } else if (action === "review" && actual) {
+      const draft = protectionDraft(actual);
+      if (!draft.changes || (!draft.changes.length && actual.fault !== 1)) throw new Error(draft.error || "No changes to save.");
+      editor.review = {payload: draft.payload, baseline: protectionBaseline(actual)};
+      $("protectionChanges").replaceChildren();
+      if (actual.fault === 1) {
+        const item = document.createElement("li");
+        item.textContent = "Save these settings to clear the protection storage fault.";
+        $("protectionChanges").appendChild(item);
+      }
+      for (const key of draft.changes) {
+        const item = document.createElement("li");
+        item.textContent = `${limitFields[key][0]} · ${displayLimit(key, actual[key])} → ${displayLimit(key, draft.values[key])} ${limitFields[key][1]}`;
+        $("protectionChanges").appendChild(item);
+      }
+    }
+  } catch (error) {
+    if (state.protection === editor) { editor.review = null; editor.message = error.message; }
+  } finally {
+    if (state.protection === editor) { editor.busy = false; renderProtection(state.latest); }
+  }
+}
+
 function renderPackSettings(snapshot) {
   const features = controllerFeatures(snapshot);
   $("packConfiguration").hidden = !features.pack_config && !features.direction;
@@ -1434,12 +1590,12 @@ function renderPackSettings(snapshot) {
   $("capacityForm").hidden = features.pack_config === true && config?.known === true;
   $("packGeometryStatus").textContent = !config ? "Controller geometry unavailable." : config.known ? `Controller: ${config.cell} Ah per cell · ${config.series}S${config.parallel}P · ${config.pack} Ah pack` : `Controller geometry unknown · ${config.pack} Ah capacity`;
   if (config?.known) {
-    if (!state.configEdited.has("cellCapacityInput") && !$("cellCapacityInput").value) $("cellCapacityInput").value = String(config.cell);
-    if (!state.configEdited.has("parallelInput") && !$("parallelInput").value) $("parallelInput").value = String(config.parallel);
+    if (!state.configEdited.has("cellCapacityInput")) $("cellCapacityInput").value = String(config.cell);
+    if (!state.configEdited.has("parallelInput")) $("parallelInput").value = String(config.parallel);
   }
   const direction = currentConnection("SDIR") ? snapshot.telemetry?.SDIR : null;
   $("shuntDirectionStatus").textContent = direction === 0 ? "Controller direction: normal" : direction === 1 ? "Controller direction: reversed" : "Controller direction unavailable.";
-  if (!state.configEdited.has("shuntDirection") && !$("shuntDirection").value && (direction === 0 || direction === 1)) $("shuntDirection").value = String(direction);
+  if (!state.configEdited.has("shuntDirection") && (direction === 0 || direction === 1)) $("shuntDirection").value = String(direction);
   renderPackPreview();
 }
 
@@ -1594,6 +1750,19 @@ async function boot() {
   setupHeatmapInteraction();
   $("enableOperation").addEventListener("click", () => sendPackCommand("SET+OPER=1", "GET+OPER"));
   $("disableOperation").addEventListener("click", () => sendPackCommand("SET+OPER=0", "GET+OPER"));
+  $("readProtection").addEventListener("click", () => protectionAction("read"));
+  $("protectionForm").addEventListener("submit", event => { event.preventDefault(); protectionAction("review"); });
+  $("saveProtection").addEventListener("click", () => protectionAction("save"));
+  $("discardProtection").addEventListener("click", () => {
+    const editor = state.protection;
+    editor.edited.clear(); editor.review = null; editor.message = "";
+    renderProtection(state.latest);
+  });
+  for (const key of Object.keys(limitFields)) $("limit" + key.toUpperCase()).addEventListener("input", () => {
+    const editor = state.protection;
+    editor.edited.add(key); editor.review = null; editor.message = "";
+    renderProtection(state.latest);
+  });
   $("geometryForm").addEventListener("submit", event => {
     event.preventDefault();
     sendPackCommand(`SET+PCFG=${$("cellCapacityInput").value}:16:${$("parallelInput").value}`, "GET+PCFG");

@@ -1,5 +1,6 @@
 # Web GUI documentation
 
+- [Protection settings, readback and desktop parameter coverage](SETTINGS.md)
 - [Loup Energy dashboard, live V1 shunt and browser validation](DASHBOARD_VALIDATION_2026-12-09.md)
 - [9 December 2026 V1/V2 profiles, settings and host validation](V1_GUI_2026-12-09.md)
 - [Node-RED / Home Assistant read-only bridge](NODE_RED_INTEGRATION.md)

@@ -210,15 +210,13 @@ update displayed state and cannot independently confirm an action.
 
 There is no exclusive per-operator commissioning lease yet. Operators share the
 serialized command queue; coordinate who runs capture. Roles cannot prevent
-direct USB/CAN access. Device identity/capabilities, firmware-correlated replies,
-queryable capture drafts/true Cancel, checked Clear/capacity/SoC durability,
-threshold editing and full desktop parity remain deferred. Stop can commit a
+direct USB/CAN access. Queryable capture drafts, a dedicated Cancel action and checked Clear durability remain deferred. Stop can commit a
 complete capture and is not universal Cancel. See the
 [Central command contract](../../LE_BMS_A_V2_Central/docs/WEB_COMMAND_HANDLING_2026-10-08.md).
 
 ## Charge and discharge permission
 
-On a V1 controller advertising `txn_oper`, **Debug → Pack settings → Charge and discharge** shows the current permission. Operators and admins can enable or disable operation. Other profiles omit the controls. The service polls `GET+OPER` and, when advertised by `can2_diag`, `GET+C2DG` every three seconds. Both reads participate in recovery review. The dashboard expires their values after six seconds.
+On a supported operating V1 or V2 with atomic protection settings and `txn_oper`, **Settings → Pack settings → Charge and discharge** shows the current permission. Operators and admins can enable or disable operation. Other profiles omit the controls. The service polls `GET+OPER` and, when advertised by `can2_diag`, `GET+C2DG` every three seconds. Both reads participate in recovery review. The dashboard expires their values after six seconds.
 
 Enable requires a fresh inhibited readback and a matching source report with healthy settings, current, voltage and CAN status. With diagnostics available, the latest batch must also show successful transmission of inhibited limits. The controller checks its own inputs at handoff and can reject the request. A firmware trip or reboot requires a new explicit enable. A valid anchored SoC estimate can remain available while operation is inhibited.
 

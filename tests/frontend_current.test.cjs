@@ -825,3 +825,111 @@ test('operating permission, CAN batches and controls expire independently of the
   assert.equal(view.elements.get('operationSettings').hidden, true);
   assert.equal(view.elements.get('canDiagnostics').hidden, true);
 });
+
+function settingsSnapshot(profile = 'v1') {
+  const data = v1Snapshot();
+  data.profile.features.protection = profile;
+  data.command_control.capabilities.push('txn_prms', 'prms_' + profile);
+  data.telemetry.PRMS = {profile, rev: 0, fault: 0, clcv: 3000, slcv: 3150, shcv: 3400, chcv: 3550,
+    cnam: 200, csam: 150, dnam: 250, dsam: 200, ccam: 0, dcam: 0, cmax: 200, dmax: 250};
+  if (profile === 'v2') Object.assign(data.telemetry.PRMS,
+    {cmax: 300, dmax: 300, dctl: -20, dstl: -15, dsth: 50, dcth: 55, cctl: 0, cstl: 5, csth: 40, ccth: 45});
+  data.derived.protection_save_until = new Date(Date.now() + 5000).toISOString();
+  return data;
+}
+
+test('settings review reads first, preserves edits on refresh and saves exactly the reviewed revision', async () => {
+  const view = dashboard(), data = settingsSnapshot(), calls = [];
+  view.run(data, 'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  assert.equal(view.elements.get('limitSLCV').value, '3.150');
+  assert.equal(view.elements.get('reviewProtection').disabled, true);
+  view.context.request = async (route, opts) => {
+    if (route === '/api/state') return data;
+    const cmd = JSON.parse(opts.body).command;
+    calls.push(cmd);
+    if (cmd.startsWith('SET+PRMS=')) { data.telemetry.PRMS.rev++; data.telemetry.PRMS.cnam = 195; }
+    return {operation: {status:'confirmed'}};
+  };
+  view.run(data, 'api=request; $("limitCNAM").value="195"; state.protection.edited.add("cnam"); render(snapshot)');
+  assert.equal(view.elements.get('limitCNAM').value, '195');
+  assert.equal(view.elements.get('saveProtection').disabled, true);
+  await vm.runInContext('protectionAction("review")',view.context);
+  assert.deepEqual(calls,['GET+PRMS']);
+  assert.match(view.elements.get('protectionChanges').children[0].textContent, /200 → 195 A/);
+  assert.equal(view.elements.get('saveProtection').disabled, false);
+  data.telemetry.PRMS.rev = 4; data.telemetry.PRMS.cnam = 198;
+  view.run(data);
+  assert.equal(view.elements.get('limitCNAM').value, '195');
+  assert.equal(view.elements.get('saveProtection').disabled, true);
+  await vm.runInContext('protectionAction("save")',view.context);
+  await vm.runInContext('protectionAction("review")',view.context);
+  assert.match(view.elements.get('protectionChanges').children[0].textContent, /198 → 195 A/);
+  await vm.runInContext('protectionAction("save")',view.context);
+  assert.deepEqual(calls,['GET+PRMS','GET+PRMS','SET+PRMS=v1:4:3150:3400:195:150:250:200']);
+  assert.equal(view.elements.get('reviewProtection').disabled,true);
+  assert.equal(view.elements.get('protectionStatus').textContent,'Settings saved and verified.');
+});
+
+test('V2 temperature ranges, viewer permissions, inhibited-save gate and unchanged proposals', async () => {
+  const view = dashboard(), data = settingsSnapshot('v2'), thermal = {};
+  view.context.document.querySelectorAll = sel => sel === '.temperature-settings' ? [thermal] : [];
+  view.run(data, 'state.auth={authenticated:true,role:"viewer"}; render(snapshot)');
+  assert.equal(thermal.hidden,false);
+  assert.equal(view.elements.get('limitDSTL').value,'-15');
+  assert.equal(view.elements.get('limitDSTL').disabled,true);
+  assert.equal(view.elements.get('readProtection').disabled,true);
+  view.run(data, 'state.auth.role="operator"; state.protection.edited.add("dstl"); $("limitDSTL").value="-20"; render(snapshot)');
+  assert.equal(view.elements.get('reviewProtection').disabled,true);
+  assert.match(view.elements.get('protectionStatus').textContent,/Temperature thresholds/);
+  data.derived.protection_save_until = null;
+  view.run(data,'$("limitDSTL").value="-19"; render(snapshot)');
+  assert.equal(view.elements.get('reviewProtection').disabled,false);
+  view.context.readResponse = async route => route === '/api/state' ? data : {};
+  await vm.runInContext('api=readResponse; protectionAction("review")',view.context);
+  assert.equal(view.elements.get('saveProtection').disabled,true);
+  data.derived.protection_save_until = new Date(Date.now()+5000).toISOString();
+  data.command_control.writes_paused = true;
+  view.run(data);
+  assert.equal(view.elements.get('saveProtection').disabled,true);
+  data.connection.last_connected_at = new Date().toISOString();
+  view.run(data);
+  assert.equal(view.elements.get('protectionReview').hidden,true);
+  assert.equal(view.elements.get('limitDSTL').value,'-15');
+  view.run(settingsSnapshot('v1'));
+  assert.equal(thermal.hidden,true);
+});
+
+test('legacy controller exposes measured settings read-only and does not substitute compiled defaults', () => {
+  const view = dashboard(), data = v1Snapshot();
+  data.profile.features.legacy_parameter_reads = ['CLCV','SHCV','DNAM','CCAM'];
+  view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  assert.equal(view.elements.get('limitDNAM').value,'');
+  assert.equal(view.elements.get('limitDNAM').disabled,true);
+  assert.equal(view.elements.get('reviewProtection').hidden,true);
+  data.telemetry.DNAM = 175;
+  data.telemetry.SHCV = 3425;
+  view.run(data);
+  assert.equal(view.elements.get('limitDNAM').value,'175');
+  assert.equal(view.elements.get('limitSHCV').value,'3.425');
+});
+
+test('storage fault allows reviewed repair with unchanged values and verifies the result', async () => {
+  const view = dashboard(), data = settingsSnapshot(), commands = [];
+  data.telemetry.PRMS.fault = 1;
+  view.run(data, 'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  assert.equal(view.elements.get('reviewProtection').disabled, false);
+  assert.equal(view.elements.get('saveProtection').disabled, true);
+  view.context.repair = async (route, opts) => {
+    if (route === '/api/state') return data;
+    const command = JSON.parse(opts.body).command;
+    commands.push(command);
+    if (command.startsWith('SET+')) Object.assign(data.telemetry.PRMS, {rev: 1, fault: 0});
+    return {};
+  };
+  await vm.runInContext('api=repair; protectionAction("review")', view.context);
+  assert.match(view.elements.get('protectionChanges').children[0].textContent,/clear the protection storage fault/);
+  assert.equal(view.elements.get('saveProtection').disabled, false);
+  await vm.runInContext('protectionAction("save")', view.context);
+  assert.deepEqual(commands,['GET+PRMS','SET+PRMS=v1:0:3150:3400:200:150:250:200']);
+  assert.equal(view.elements.get('reviewProtection').disabled, true);
+});

@@ -1,0 +1,27 @@
+# Controller settings
+
+Open **Settings** on a verified controller to view its protection limits. The fields use volts per cell (three decimal places), amperes and whole degrees Celsius. The page also contains the existing pack geometry, current direction, capacity and SoC controls.
+
+| Setting | V1 | V2 |
+| --- | --- | --- |
+| Low and high cell voltage taper/recovery thresholds | Editable | Editable |
+| Normal and taper current, separately for charge and discharge | Editable | Editable |
+| Low and high temperature recovery, separately for charge and discharge | External monitoring | Editable |
+| Critical voltage, current and applicable temperature cutoffs | Read-only | Read-only |
+
+These fields correspond to the original desktop parameter editor. The GUI reads the controller before populating values. Older verified firmware supports individual parameter reads through **Read settings**, with editing unavailable. Editable protection settings require `txn_prms` and the matching `prms_v1` or `prms_v2` schema. Viewers can inspect the shared cached readings. [Original desktop parameters](https://github.com/tanmaylad77/CentralUnit_ConfigTool/blob/eeeb45b33e004f523fffb8f5bb2a61fcbe6f0be9/bms_stateclass.py)
+
+## Review and save
+
+1. Edit the desired fields and select **Review changes**. The service reads the controller again. The review lists each changed value in engineering units.
+2. On a controller with operating permission, use **Disable operation** separately and check the charge and discharge limits are zero. Saving requires a verified operator or admin session, a fresh complete settings read, current zero-limit observations and, where applicable, inhibited permission.
+3. Select **Save changes**. The service sends the complete proposal with its expected revision in a single correlated transaction. It checks the acknowledgement’s boot, transaction ID, new revision, and RAM/NVS scopes, then reads back and compares every setting. A stale revision requires another review. An unknown or inconsistent result pauses writes for reconciliation with PRMS and SOUR.
+4. Review the saved values. **Enable operation** remains a separate deliberate action on supported controllers.
+
+In the web editor, telemetry refreshes preserve dirty fields and replace untouched fields with the latest readings. A changed baseline invalidates the reviewed proposal. Changing controller, reconnecting or ending the session clears the draft. The UI normally saves changed values. If the controller reports a protection storage fault, the operator can review and resave the displayed valid set to repair its record. The authenticated command API also accepts a validated full set with unchanged values, which advances the revision after a successful write.
+
+The V1 operating build and V2 with a stored protection record start inhibited on reboot. V2 with no record retains its earlier boot behavior. Configuration writes leave the current direction and estimated SoC intact. Pack geometry, shunt direction and SoC anchoring use their existing separate commands. The protection editor covers the desktop protection parameters. Operating mode selection, contactor control and balancing configuration are outside this editor. [Central protection settings contract](../../LE_BMS_A_V2_Central/docs/PROTECTION_SETTINGS.md)
+
+## Host validation
+
+The Mac host suite exercises V1 and V2 schema negotiation, range/order validation, stale revisions, authorization, inhibition, storage faults, and mandatory full readback. Mocked-DOM frontend tests exercise signed V2 temperatures, V1 field visibility, the read-only legacy display, revision changes during review, and explicit storage-fault repair. The suite passed 259 tests with nine Windows-only skips. The separate Node run passed all 72 frontend tests. No live-system or browser visual validation was performed for this GUI revision on the Mac.

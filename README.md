@@ -2,7 +2,7 @@
 
 Local dashboard for explicitly verified Central V1/V2 profiles at 115200 baud. V2 uses B-node voltage/temperature and cumulative-current nodes. Experimental V1 uses onboard BMIC voltage, legacy raw-shunt host integration and external temperature monitoring. Unknown models remain unverified. V1 is not pack-qualified merely because the dashboard can display it.
 
-The existing PyQt GUI is not modified. This app only reuses the useful protocol ideas: serial port scanning, CR/LF command writes, line reads, telemetry parsing, and a current BMS state dictionary.
+The **Settings** page shows controller protection limits, pack geometry, current direction and state of charge. On supported firmware, operators can review and save the complete protection configuration. [Settings guide](docs/SETTINGS.md)
 
 Documentation: [index](docs/INDEX.md), [access and command handling](docs/ACCESS_AND_COMMANDS.md). Detailed commissioning evidence is retained locally, outside public Git history.
 
@@ -76,6 +76,8 @@ GET+RTCS
 GET+SOUR
 GET+SDIR
 GET+PCFG
+GET+PRMS
+SET+PRMS=<profile>:<expected revision>:<all editable settings in schema order>
 SET+SDIR=<0 normal or 1 reversed>
 SET+PCFG=<cellAh>:16:<parallel>
 SET+RTCT=<UTC Unix seconds>

@@ -90,6 +90,10 @@ class BmsState:
             self.updated_at["BCAP"] = at
             return True
 
+        if parsed.key == "PRMS" and (parsed.level != "ok" or not self.profile.protection_profile
+                                     or parsed.value["profile"] != self.profile.protection_profile):
+            self.forget("PRMS")
+            return False
         if parsed.key in {"OPER", "C2DG"}:
             if parsed.key not in self.profile.operation_reads:
                 return False
@@ -134,21 +138,40 @@ class BmsState:
             self.telemetry.pop(key, None)
             self.updated_at.pop(key, None)
 
-    def operation_status(self):
-        now = datetime.now(timezone.utc)
-        def fresh_until(key):
-            if key not in self.updated_at or not self.connection.connected or not self.connection.verified or self.connection.disconnecting:
-                return None
-            at = datetime.fromisoformat(self.updated_at[key])
-            start = self.connection.last_connected_at
-            until = at + timedelta(seconds=6)
-            if at <= now < until and (not start or at >= datetime.fromisoformat(start)):
-                return until.isoformat()
+    def fresh_until(self, key, seconds=6):
+        if key not in self.updated_at or not self.connection.connected or not self.connection.verified or self.connection.disconnecting:
             return None
+        now = datetime.now(timezone.utc)
+        at = datetime.fromisoformat(self.updated_at[key])
+        until = at + timedelta(seconds=seconds)
+        start = self.connection.last_connected_at
+        return until.isoformat() if at <= now < until and (not start or at >= datetime.fromisoformat(start)) else None
 
-        oper_until = fresh_until('OPER') if self.profile.operation_supported else None
-        diag_until = fresh_until('C2DG') if self.profile.can2_diagnostics_supported else None
-        source_until = fresh_until('SOUR') if self.profile.operation_supported else None
+    def protection_save_until(self):
+        schema = self.profile.protection_profile
+        if not schema:
+            return None
+        deadlines = [self.fresh_until("PRMS", 60)]
+        if self.profile.operation_supported:
+            operation = self.operation_status()
+            if operation["permission"] != 0:
+                return None
+            deadlines.append(operation["valid_until"])
+        else:
+            source = self.telemetry.get("SOUR")
+            if schema != "v1" or not source or source["commissioned"]:
+                return None
+            deadlines.append(self.fresh_until("SOUR"))
+        for key in ("CCLA", "DCLA"):
+            if type(self.telemetry.get(key)) is not int or self.telemetry[key] != 0:
+                return None
+            deadlines.append(self.fresh_until(key))
+        return min(deadlines) if all(deadlines) else None
+
+    def operation_status(self):
+        oper_until = self.fresh_until('OPER') if self.profile.operation_supported else None
+        diag_until = self.fresh_until('C2DG') if self.profile.can2_diagnostics_supported else None
+        source_until = self.fresh_until('SOUR') if self.profile.operation_supported else None
         source = self.telemetry.get('SOUR') if source_until else None
         diag = self.telemetry.get('C2DG') if diag_until else None
         permission = self.telemetry.get('OPER') if oper_until else None
@@ -177,7 +200,7 @@ class BmsState:
                 "baudrate": self.profile.baudrate,
                 "cell_count": self.profile.cell_count,
                 "features": self.profile.features(),
-                "commands": [command for command in (*self.profile.allowed_commands, "GET+RTCT", "GET+RTCS", "GET+SOUR", "GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG") if self.profile.supports_command(command)],
+                "commands": [command for command in (*self.profile.allowed_commands, "GET+RTCT", "GET+RTCS", "GET+SOUR", "GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG", "GET+PRMS") if self.profile.supports_command(command)],
             },
             "connection": self.connection.__dict__,
             "telemetry": self.telemetry,
@@ -185,6 +208,7 @@ class BmsState:
             "derived": {
                 "cells": cells,
                 "operation": self.operation_status(),
+                "protection_save_until": self.protection_save_until(),
                 "integration": integration_snapshot(self),
                 "cell_min": self._cell_extreme(cells, min),
                 "cell_max": self._cell_extreme(cells, max),

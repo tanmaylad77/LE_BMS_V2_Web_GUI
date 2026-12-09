@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Loup Energy | Battery management</title>
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=12" />
+    <link rel="stylesheet" href="/static/styles.css?v=13" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -30,6 +30,7 @@
         <nav class="page-nav" aria-label="Dashboard pages">
           <button class="nav-button active" aria-current="page" type="button" data-page-target="dashboard">Dashboard</button>
           <button class="nav-button" type="button" data-page-target="telemetry">Telemetry</button>
+          <button class="nav-button" type="button" data-page-target="settings">Settings</button>
           <button class="nav-button" type="button" data-page-target="debug">Debug</button>
         </nav>
         <div class="top-actions">
@@ -181,6 +182,99 @@
         </section>
       </section>
 
+      <section id="page-settings" class="page">
+        <section class="panel" id="protectionPanel" hidden>
+          <div class="panel-head"><h2>Protection limits</h2><button id="readProtection" type="button" class="secondary">Read settings</button></div>
+          <form id="protectionForm">
+            <div class="protection-fields">
+              <fieldset><legend>Cell voltage</legend>
+                <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" required /></label>
+                <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" required /></label>
+                <p class="muted" id="voltageCutoffs"></p>
+              </fieldset>
+              <fieldset><legend>Charge current</legend>
+                <label>Normal limit (A)<input type="number" id="limitCNAM" step="1" required /></label>
+                <label>Taper limit (A)<input type="number" id="limitCSAM" step="1" required /></label>
+                <p class="muted" id="chargeCutoff"></p>
+              </fieldset>
+              <fieldset><legend>Discharge current</legend>
+                <label>Normal limit (A)<input type="number" id="limitDNAM" step="1" required /></label>
+                <label>Taper limit (A)<input type="number" id="limitDSAM" step="1" required /></label>
+                <p class="muted" id="dischargeCutoff"></p>
+              </fieldset>
+              <fieldset class="temperature-settings"><legend>Charge temperature</legend>
+                <label>Low recovery (°C)<input type="number" id="limitCSTL" step="1" required /></label>
+                <label>High recovery (°C)<input type="number" id="limitCSTH" step="1" required /></label>
+                <p class="muted" id="chargeTempCutoffs"></p>
+              </fieldset>
+              <fieldset class="temperature-settings"><legend>Discharge temperature</legend>
+                <label>Low recovery (°C)<input type="number" id="limitDSTL" step="1" required /></label>
+                <label>High recovery (°C)<input type="number" id="limitDSTH" step="1" required /></label>
+                <p class="muted" id="dischargeTempCutoffs"></p>
+              </fieldset>
+            </div>
+            <div class="split-buttons">
+              <button id="reviewProtection" type="submit" disabled>Review changes</button>
+              <button id="discardProtection" type="button" class="secondary" disabled>Discard edits</button>
+            </div>
+          </form>
+          <div id="protectionReview" hidden>
+            <h3>Review changes</h3>
+            <ul id="protectionChanges"></ul>
+            <button id="saveProtection" type="button" disabled>Save changes</button>
+          </div>
+          <p id="protectionStatus" role="status" class="muted"></p>
+        </section>
+        <section class="panel current-controls">
+          <div class="panel-head"><h2>Pack settings</h2></div>
+          <p>Capacity: <strong id="capacityValue">--</strong> · SoC: <strong id="socValue">--</strong></p>
+          <section id="operationSettings" hidden>
+            <h3>Charge and discharge</h3>
+            <p>Operating permission · <strong id="operationPermission">Unavailable</strong></p>
+            <div class="split-buttons">
+              <button id="enableOperation" type="button" disabled>Enable operation</button>
+              <button id="disableOperation" type="button" class="secondary" disabled>Disable operation</button>
+            </div>
+          </section>
+          <div class="settings-columns">
+            <section id="packConfiguration" class="pack-settings" hidden>
+              <h3>Cell configuration</h3>
+              <p id="packGeometryStatus" class="muted">Controller geometry unavailable.</p>
+              <form id="geometryForm" class="geometry-form">
+                <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required /></label>
+                <label>Cells in series<input id="seriesInput" type="number" value="16" min="16" max="16" readonly /></label>
+                <label>Cells in parallel<input id="parallelInput" type="number" min="1" max="64" step="1" required /></label>
+                <button id="applyGeometry" type="submit">Save configuration</button>
+              </form>
+              <p id="packCapacityPreview" class="muted"></p>
+              <form id="directionForm" class="command-form">
+                <label>Shunt direction<select id="shuntDirection" required><option value="">Choose direction</option><option value="0">Normal</option><option value="1">Reversed</option></select></label>
+                <button id="applyDirection" type="submit">Apply direction</button>
+              </form>
+              <p id="shuntDirectionStatus" class="muted">Controller direction unavailable.</p>
+              <p id="reanchorNote" class="muted">After changing configuration or direction, anchor state of charge again.</p>
+            </section>
+            <div class="charge-settings">
+              <h3>State of charge</h3>
+              <form id="capacityForm" class="command-form">
+                <label>Capacity (Ah)<input id="capacityInput" type="number" min="1" max="2000" step="1" required /></label>
+                <button type="submit">Set capacity</button>
+              </form>
+              <form id="socForm" class="command-form">
+                <label>State of charge (%)<input id="socInput" type="number" min="0" max="100" step="0.01" required /></label>
+                <button type="submit">Anchor SoC</button>
+              </form>
+              <p id="anchorNote" class="muted">Enter the starting charge estimate from 0 to 100%.</p>
+              <div class="button-grid">
+                <button data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
+                <button data-command="GET+PSOC" type="button" class="secondary">Read SoC</button>
+                <button data-command="GET+RCAP" type="button" class="secondary">Read remaining</button>
+              </div>
+            </div>
+          </div>
+          <p id="currentControlError" class="error-text" role="status"></p>
+        </section>
+      </section>
       <section id="page-debug" class="page">
         <section class="debug-grid">
           <div class="debug-side">
@@ -239,56 +333,9 @@
             </section>
           </div>
           <div class="debug-main">
-            <section class="panel current-controls">
-              <div class="panel-head"><h2>Pack settings</h2></div>
-              <p>Capacity: <strong id="capacityValue">--</strong> · SoC: <strong id="socValue">--</strong></p>
-              <section id="operationSettings" hidden>
-                <h3>Charge and discharge</h3>
-                <p>Operating permission · <strong id="operationPermission">Unavailable</strong></p>
-                <div class="split-buttons">
-                  <button id="enableOperation" type="button" disabled>Enable operation</button>
-                  <button id="disableOperation" type="button" class="secondary" disabled>Disable operation</button>
-                </div>
-              </section>
-              <div class="settings-columns">
-                <section id="packConfiguration" class="pack-settings" hidden>
-                  <h3>Cell configuration</h3>
-                  <p id="packGeometryStatus" class="muted">Controller geometry unavailable.</p>
-                  <form id="geometryForm" class="geometry-form">
-                    <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required /></label>
-                    <label>Cells in series<input id="seriesInput" type="number" value="16" min="16" max="16" readonly /></label>
-                    <label>Cells in parallel<input id="parallelInput" type="number" min="1" max="64" step="1" required /></label>
-                    <button id="applyGeometry" type="submit">Save configuration</button>
-                  </form>
-                  <p id="packCapacityPreview" class="muted"></p>
-                  <form id="directionForm" class="command-form">
-                    <label>Shunt direction<select id="shuntDirection" required><option value="">Choose direction</option><option value="0">Normal</option><option value="1">Reversed</option></select></label>
-                    <button id="applyDirection" type="submit">Apply direction</button>
-                  </form>
-                  <p id="shuntDirectionStatus" class="muted">Controller direction unavailable.</p>
-                  <p id="reanchorNote" class="muted">After changing configuration or direction, anchor state of charge again.</p>
-                </section>
-                <div class="charge-settings">
-                  <h3>State of charge</h3>
-                  <form id="capacityForm" class="command-form">
-                    <label>Capacity (Ah)<input id="capacityInput" type="number" min="1" max="2000" step="1" required /></label>
-                    <button type="submit">Set capacity</button>
-                  </form>
-                  <form id="socForm" class="command-form">
-                    <label>State of charge (%)<input id="socInput" type="number" min="0" max="100" step="0.01" required /></label>
-                    <button type="submit">Anchor SoC</button>
-                  </form>
-                  <p id="anchorNote" class="muted">Enter the starting charge estimate from 0 to 100%.</p>
-                  <div class="button-grid">
-                    <button data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
-                    <button data-command="GET+PSOC" type="button" class="secondary">Read SoC</button>
-                    <button data-command="GET+RCAP" type="button" class="secondary">Read remaining</button>
-                    <button id="readShuntDiagnostics" data-command="GET+CDBG" type="button" class="secondary">Read shunt debug</button>
-                  </div>
-                </div>
-              </div>
-              <p id="currentControlError" class="error-text" role="status"></p>
+            <section id="shuntDiagnosticPanel" class="panel">
               <details id="shuntDiagnostics" class="shunt-diagnostics"><summary>Shunt diagnostics</summary><pre id="currentDebug" class="current-debug">No diagnostic data</pre></details>
+                    <button id="readShuntDiagnostics" data-command="GET+CDBG" type="button" class="secondary">Read shunt debug</button>
             </section>
 
             <section class="panel rtc-panel">
@@ -324,6 +371,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=24"></script>
+    <script src="/static/app.js?v=25"></script>
   </body>
 </html>

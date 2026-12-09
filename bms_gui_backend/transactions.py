@@ -2,7 +2,7 @@
 import re
 from .profiles import negotiated_profile
 
-WRITE_CAPS = {'RTCT': 'txn_rtct', 'CAPA': 'txn_capa', 'PSOC': 'txn_psoc', 'SDIR': 'txn_sdir', 'PCFG': 'txn_pcfg', 'OPER': 'txn_oper'}
+WRITE_CAPS = {'RTCT': 'txn_rtct', 'CAPA': 'txn_capa', 'PSOC': 'txn_psoc', 'SDIR': 'txn_sdir', 'PCFG': 'txn_pcfg', 'OPER': 'txn_oper', 'PRMS': 'txn_prms'}
 
 
 def fields(line, prefix, names):
@@ -37,6 +37,20 @@ def parse_ack(line, transaction):
     if not data or data['boot'].lower() != transaction['boot'] or data['id'].lower() != transaction['id'] or data['key'] != transaction['key']:
         return None
     requested = transaction['value']
+    if data['key'] == 'PRMS':
+        scopes = (data['status'], data['ram'], data['rtc'], data['nvs'])
+        if scopes == ('applied', 'verified', 'na', 'verified'):
+            rev = int(requested.split(':')[1]) + 1
+            return data if rev <= 0xffffffff and data['value'] == str(rev) and data['reason'] == 'ok' else None
+        if data['value'] != '0':
+            return None
+        if scopes == ('uncertain', 'unchanged', 'na', 'unverified'):
+            return data if data['reason'] in {'nvs_write_failed', 'nvs_readback_failed'} else None
+        rejections = {'invalid_value', 'revision_conflict', 'revision_exhausted', 'inhibit_required',
+                      'wrong_boot', 'id_conflict', 'zero_id', 'old_id', 'unsupported_key'}
+        if scopes == ('rejected', 'unchanged', 'na', 'na') and data['reason'] in rejections:
+            return data
+        return None
     expected = int(requested.split(':')[0]) * int(requested.split(':')[2]) if transaction['key'] == 'PCFG' else int(requested)
     ram_failure = data['key'] in {'CAPA', 'PSOC', 'SDIR', 'PCFG'} and data['status'] == 'uncertain' and data['ram'] == 'unverified' and data['rtc'] == 'na' and data['nvs'] == 'na' and data['reason'] == 'ram_readback_failed'
     rejected_geometry = data['key'] == 'PCFG' and data['status'] == 'rejected' and data['ram'] in {'unchanged','na'} and data['rtc'] == 'na' and data['nvs'] == 'na' and data['value'] == '0'

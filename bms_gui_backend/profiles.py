@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from .protection import LEGACY_KEYS, LEGACY_TEMP_KEYS
 
 
 @dataclass(frozen=True)
@@ -14,6 +15,7 @@ class FirmwareProfile:
     victron_temperature_default_c: int | None = None
     experimental: bool = False
     legacy_counting: bool = False
+    protection_profile: str | None = None
     operation_supported: bool = False
     can2_diagnostics_supported: bool = False
     direction_supported: bool = False
@@ -26,7 +28,7 @@ class FirmwareProfile:
 
     @property
     def reconcile_keys(self) -> tuple[str, ...]:
-        return (*(("BCAP", "BORD") if self.capture_supported else ()), "CAPA", "PSOC", "RCAP", *(("RTCS",) if self.rtc_supported else ()), *(("SOUR",) if self.source_status_supported else ()), *(("SDIR",) if self.direction_supported else ()), *(("PCFG",) if self.pack_config_supported else ()), *self.operation_reads)
+        return (*(("BCAP", "BORD") if self.capture_supported else ()), "CAPA", "PSOC", "RCAP", *(("RTCS",) if self.rtc_supported else ()), *(("SOUR",) if self.source_status_supported else ()), *(("SDIR",) if self.direction_supported else ()), *(("PCFG",) if self.pack_config_supported else ()), *self.operation_reads, *(("PRMS",) if self.protection_profile else ()))
 
     @property
     def operation_reads(self) -> tuple[str, ...]:
@@ -34,12 +36,22 @@ class FirmwareProfile:
 
     @property
     def poll_keys(self) -> tuple[str, ...]:
-        return (*(("BCAP", "BORD", "BDBG") if self.capture_supported else ()), *self.operation_reads)
+        return (*(("BCAP", "BORD", "BDBG") if self.capture_supported else ()), *self.operation_reads, *(("PRMS",) if self.protection_profile else ()))
+
+    @property
+    def legacy_parameter_reads(self) -> tuple[str, ...]:
+        if self.protection_profile:
+            return ()
+        return LEGACY_KEYS + (LEGACY_TEMP_KEYS if self.temperature_source == "b_nodes" else ())
 
     def supports_command(self, command: str) -> bool:
         key = command[4:].split("=", 1)[0]
         if key in {"BCAP", "BORD", "BDBG", "BCLR"} and not self.capture_supported:
             return False
+        if key in self.legacy_parameter_reads:
+            return command == "GET+" + key
+        if key == "PRMS":
+            return bool(self.protection_profile and (command == "GET+PRMS" or command.startswith("SET+PRMS=" + self.protection_profile + ":")))
         if key == "OPER":
             return self.operation_supported and command in {"GET+OPER", "SET+OPER=0", "SET+OPER=1"}
         if key == "C2DG":
@@ -64,7 +76,7 @@ class FirmwareProfile:
     def features(self) -> dict[str, object]:
         return {"victron_temperature_default_c": self.victron_temperature_default_c, "experimental": self.experimental, "capture": self.capture_supported, "rtc": self.rtc_supported,
                 "temperature_source": self.temperature_source, "current_source": self.current_source,
-                "operation": self.operation_supported, "can2_diagnostics": self.can2_diagnostics_supported,
+                "protection": self.protection_profile, "legacy_parameter_reads": self.legacy_parameter_reads, "operation": self.operation_supported, "can2_diagnostics": self.can2_diagnostics_supported,
                 "reconcile_keys": list(self.reconcile_keys), "source_status": self.source_status_supported, "direction": self.direction_supported, "pack_config": self.pack_config_supported}
 
 
@@ -146,11 +158,15 @@ CENTRAL_V1_PROFILE = FirmwareProfile(
 
 def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
     from dataclasses import replace
+    schemas = caps & {"prms_v1", "prms_v2"}
+    def schema(version):
+        return version if "txn_prms" in caps and schemas == {"prms_" + version} else None
     if model == CENTRAL_V2_PROFILE.name:
-        return replace(CENTRAL_V2_PROFILE, source_status_supported="source_status" in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
+        return replace(CENTRAL_V2_PROFILE, protection_profile=schema("v2"), operation_supported=bool(schema("v2") and "txn_oper" in caps), source_status_supported="source_status" in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
     if model == CENTRAL_V1_PROFILE.name and {"source_status", "voltage_bmic", "current_legacy", "temperature_external"}.issubset(caps):
         return replace(
             CENTRAL_V1_PROFILE,
+            protection_profile=schema("v1"),
             operation_supported="txn_oper" in caps,
             can2_diagnostics_supported="can2_diag" in caps,
             legacy_counting={"legacy_counting", "txn_psoc"}.issubset(caps),
