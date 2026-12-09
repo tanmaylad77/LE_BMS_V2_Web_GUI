@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Loup Energy | Battery management</title>
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=13" />
+    <link rel="stylesheet" href="/static/styles.css?v=14" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -29,7 +29,7 @@
         </div>
         <nav class="page-nav" aria-label="Dashboard pages">
           <button class="nav-button active" aria-current="page" type="button" data-page-target="dashboard">Dashboard</button>
-          <button class="nav-button" type="button" data-page-target="telemetry">Telemetry</button>
+          <button class="nav-button" type="button" data-page-target="temperature">Temperature</button>
           <button class="nav-button" type="button" data-page-target="settings">Settings</button>
           <button class="nav-button" type="button" data-page-target="debug">Debug</button>
         </nav>
@@ -50,13 +50,6 @@
         <button id="acknowledge" type="button">Acknowledge uncertainty and allow writes</button>
         <p id="recoveryNote" hidden>Review current state before acknowledging. A matching value does not prove a previous write succeeded or persisted.</p>
         <ol id="actionResults"></ol>
-      </section>
-
-      <section class="system-strip">
-        <div class="strip-item"><span>Boot</span><strong id="bootChip">--</strong></div>
-        <div class="strip-item"><span>Charge estimate</span><strong id="svalChip">--</strong></div>
-        <div class="strip-item"><span>Last received</span><strong id="rxChip">--</strong></div>
-        <div class="strip-item wide"><span>Controller</span><strong id="infoChip">Waiting for telemetry</strong></div>
       </section>
 
       <p id="sourceStatus" class="panel source-status" hidden></p>
@@ -124,10 +117,7 @@
             </div>
           </section>
         </section>
-      </section>
-
-      <section id="page-telemetry" class="page">
-        <section class="telemetry-grid">
+        <section class="dashboard-charts">
           <section class="panel chart-panel voltage-panel">
             <div class="panel-head">
               <h2>Cell Voltages</h2>
@@ -143,81 +133,83 @@
               <h2 id="currentTitle">Shunt Currents</h2>
               <span id="currentAge" class="age-chip">--</span>
             </div>
-            <div class="chart-box">
-              <canvas id="currentChart" width="560" height="260"></canvas>
-            </div>
-            <div class="shunt-table-wrap">
-              <table class="shunt-table">
-                <thead><tr><th>Shunt</th><th id="primaryCurrentHeading">Cumulative current</th><th id="instantCurrentHeading">Instant current</th></tr></thead>
-                <tbody id="shuntReadings"></tbody>
-              </table>
-            </div>
-            <p id="currentNote" class="muted">Held readings show the last valid value and its age.</p>
-          </section>
-
-          <section id="externalTemperature" class="panel configured-temperature" hidden><h2>Victron temperature setting</h2><p id="victronTemperatureDefault"></p></section>
-          <section class="panel chart-panel heatmap-panel">
-            <div class="panel-head">
-              <h2>Cell Temperatures</h2>
-              <span id="tempAge" class="age-chip">--</span>
-            </div>
-            <div class="chart-box heatmap-box">
-              <canvas id="tempHeatmap" width="1120" height="520"></canvas>
-              <div id="heatTooltip" class="heat-tooltip" hidden></div>
-              <div class="temp-legend">
-                <span>-50 C</span>
-                <span class="temp-scale-bar" aria-hidden="true"></span>
-                <span>50 C</span>
-              </div>
-            </div>
-          </section>
-
-          <section class="panel order-panel">
-            <div class="panel-head">
-              <h2>Saved Physical Order</h2>
-              <span class="muted">slot to B-node address</span>
-            </div>
-            <div id="bOrder" class="order"></div>
+            <label id="currentStreamLabel" hidden>Current source
+              <select id="currentStream"><option value="cumulative">Cumulative</option><option value="instant">Instantaneous</option></select>
+            </label>
+            <svg id="currentChart" viewBox="0 0 480 260" role="img" aria-label="Shunt currents"></svg>
           </section>
         </section>
+      </section>
+
+      <section id="page-temperature" class="page">
+        <section id="externalTemperature" class="panel configured-temperature" hidden><h2>Victron temperature setting</h2><p id="victronTemperatureDefault"></p></section>
+        <section class="panel chart-panel heatmap-panel">
+          <div class="panel-head">
+            <h2>Cell Temperatures</h2>
+            <span id="tempAge" class="age-chip">--</span>
+          </div>
+          <div class="chart-box heatmap-box">
+            <canvas id="tempHeatmap" width="1120" height="520"></canvas>
+            <div id="heatTooltip" class="heat-tooltip" hidden></div>
+            <div class="temp-legend">
+              <span>-50 C</span>
+              <span class="temp-scale-bar" aria-hidden="true"></span>
+              <span>50 C</span>
+            </div>
+          </div>
+        </section>
+
       </section>
 
       <section id="page-settings" class="page">
         <section class="panel" id="protectionPanel" hidden>
           <div class="panel-head"><h2>Protection limits</h2><button id="readProtection" type="button" class="secondary">Read settings</button></div>
-          <form id="protectionForm">
-            <div class="protection-fields">
-              <fieldset><legend>Cell voltage</legend>
-                <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" required /></label>
-                <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" required /></label>
-                <p class="muted" id="voltageCutoffs"></p>
-              </fieldset>
-              <fieldset><legend>Charge current</legend>
-                <label>Normal limit (A)<input type="number" id="limitCNAM" step="1" required /></label>
-                <label>Taper limit (A)<input type="number" id="limitCSAM" step="1" required /></label>
-                <p class="muted" id="chargeCutoff"></p>
-              </fieldset>
-              <fieldset><legend>Discharge current</legend>
-                <label>Normal limit (A)<input type="number" id="limitDNAM" step="1" required /></label>
-                <label>Taper limit (A)<input type="number" id="limitDSAM" step="1" required /></label>
-                <p class="muted" id="dischargeCutoff"></p>
-              </fieldset>
-              <fieldset class="temperature-settings"><legend>Charge temperature</legend>
-                <label>Low recovery (°C)<input type="number" id="limitCSTL" step="1" required /></label>
-                <label>High recovery (°C)<input type="number" id="limitCSTH" step="1" required /></label>
-                <p class="muted" id="chargeTempCutoffs"></p>
-              </fieldset>
-              <fieldset class="temperature-settings"><legend>Discharge temperature</legend>
-                <label>Low recovery (°C)<input type="number" id="limitDSTL" step="1" required /></label>
-                <label>High recovery (°C)<input type="number" id="limitDSTH" step="1" required /></label>
-                <p class="muted" id="dischargeTempCutoffs"></p>
-              </fieldset>
-            </div>
-            <div class="split-buttons">
-              <button id="reviewProtection" type="submit" disabled>Review changes</button>
-              <button id="discardProtection" type="button" class="secondary" disabled>Discard edits</button>
-            </div>
-          </form>
+          <div class="protection-layout">
+            <form id="protectionForm">
+              <div class="protection-fields">
+                <fieldset><legend>Cell voltage</legend>
+                  <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" required /></label>
+                  <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" required /></label>
+                  <p class="muted" id="voltageCutoffs"></p>
+                </fieldset>
+                <fieldset><legend>Charge current</legend>
+                  <label>Normal limit (A)<input type="number" id="limitCNAM" step="1" required /></label>
+                  <label>Taper limit (A)<input type="number" id="limitCSAM" step="1" required /></label>
+                  <p class="muted" id="chargeCutoff"></p>
+                </fieldset>
+                <fieldset><legend>Discharge current</legend>
+                  <label>Normal limit (A)<input type="number" id="limitDNAM" step="1" required /></label>
+                  <label>Taper limit (A)<input type="number" id="limitDSAM" step="1" required /></label>
+                  <p class="muted" id="dischargeCutoff"></p>
+                </fieldset>
+                <fieldset class="temperature-settings"><legend>Charge temperature</legend>
+                  <label>Low recovery (°C)<input type="number" id="limitCSTL" step="1" required /></label>
+                  <label>High recovery (°C)<input type="number" id="limitCSTH" step="1" required /></label>
+                  <p class="muted" id="chargeTempCutoffs"></p>
+                </fieldset>
+                <fieldset class="temperature-settings"><legend>Discharge temperature</legend>
+                  <label>Low recovery (°C)<input type="number" id="limitDSTL" step="1" required /></label>
+                  <label>High recovery (°C)<input type="number" id="limitDSTH" step="1" required /></label>
+                  <p class="muted" id="dischargeTempCutoffs"></p>
+                </fieldset>
+              </div>
+              <div class="split-buttons">
+                <button id="reviewProtection" type="submit" disabled>Review changes</button>
+                <button id="discardProtection" type="button" class="secondary" disabled>Discard edits</button>
+              </div>
+            </form>
+            <figure class="limit-preview">
+              <figcaption>Voltage-only current limits</figcaption>
+              <p>Charge uses the highest cell voltage. Discharge uses the lowest.</p>
+              <svg id="limitChart" viewBox="0 0 450 230" role="img" aria-label="Draft voltage-only current limits"></svg>
+              <dl id="curveZones" class="curve-zones" hidden>
+                <dt>Discharge taper</dt><dd id="dischargeZone"></dd>
+                <dt>Normal band</dt><dd id="normalZone"></dd>
+                <dt>Charge taper</dt><dd id="chargeZone"></dd>
+              </dl>
+              <p id="limitChartStatus" class="muted"></p>
+            </figure>
+          </div>
           <div id="protectionReview" hidden>
             <h3>Review changes</h3>
             <ul id="protectionChanges"></ul>
@@ -277,36 +269,50 @@
       </section>
       <section id="page-debug" class="page">
         <section class="debug-grid">
-          <div class="debug-side">
-            <section class="panel connection">
-              <div class="panel-head">
-                <h2>Serial Port</h2>
-                <button id="refreshPorts" type="button" class="secondary">Scan</button>
-              </div>
-              <label>Available serial ports<select id="portSelect"></select></label>
-              <label>Manual serial port<input id="manualPort" placeholder="Serial device path" autocomplete="off" /></label>
-              <div class="split-buttons">
-                <button id="connect" type="button">Connect</button>
-                <button id="disconnect" type="button" class="secondary">Disconnect</button>
-              </div>
-              <div class="status-lines">
-                <span id="portStatus">No port selected</span>
-                <span id="lastLine">No telemetry yet</span>
-                <span id="benchUsb" hidden></span>
-              </div>
-              <div class="source-details" id="sourceDetails" hidden>
-                <div><span>Firmware</span><strong id="firmwareVersion">Unavailable</strong></div>
-                <div><span>Controller ID</span><strong id="deviceIdentity">Unavailable</strong></div>
-                <div><span>Current source</span><strong id="currentSource">Unavailable</strong></div>
-                <div class="reported-source"><span>Selected shunt</span><strong id="shuntAddress">Unavailable</strong></div>
-                <div class="reported-source"><span>CAN transmit</span><strong id="canTransmit">Unavailable</strong></div>
-                <details id="canDiagnostics" hidden>
-                  <summary>CAN diagnostics</summary>
-                  <strong id="canRegisters">Unavailable</strong>
-                </details>
-              </div>
-            </section>
+          <section class="panel connection">
+            <div class="panel-head">
+              <h2>Serial Port</h2>
+              <button id="refreshPorts" type="button" class="secondary">Scan</button>
+            </div>
+            <label>Available serial ports<select id="portSelect"></select></label>
+            <label>Manual serial port<input id="manualPort" placeholder="Serial device path" autocomplete="off" /></label>
+            <div class="split-buttons">
+              <button id="connect" type="button">Connect</button>
+              <button id="disconnect" type="button" class="secondary">Disconnect</button>
+            </div>
+            <div class="status-lines">
+              <span id="portStatus">No port selected</span>
+              <span id="lastLine">No telemetry yet</span>
+              <span id="benchUsb" hidden></span>
+            </div>
+            <div class="source-details" id="sourceDetails" hidden>
+              <div><span>Boot</span><strong id="bootChip">--</strong></div>
+              <div><span>Charge estimate</span><strong id="svalChip">--</strong></div>
+              <div><span>Firmware</span><strong id="firmwareVersion">Unavailable</strong></div>
+              <div><span>Controller ID</span><strong id="deviceIdentity">Unavailable</strong></div>
+              <div><span>Current source</span><strong id="currentSource">Unavailable</strong></div>
+              <div class="reported-source"><span>Selected shunt</span><strong id="shuntAddress">Unavailable</strong></div>
+              <div class="reported-source"><span>CAN transmit</span><strong id="canTransmit">Unavailable</strong></div>
+              <details id="canDiagnostics" hidden>
+                <summary>CAN diagnostics</summary>
+                <strong id="canRegisters">Unavailable</strong>
+              </details>
+            </div>
+          </section>
 
+          <section class="panel raw-panel">
+            <div class="panel-head">
+              <h2>Serial Log</h2>
+              <button id="clearLog" type="button" class="secondary">Clear</button>
+            </div>
+            <div id="rawLog" class="raw-log"></div>
+            <form id="commandForm" class="command-form">
+              <label>Serial command<input id="commandInput" placeholder="GET+CAPA" autocomplete="off" /></label>
+              <button type="submit">Send</button>
+            </form>
+            <p id="commandError" class="error-text"></p>
+          </section>
+          <div class="debug-side">
             <section class="panel bnode-panel">
               <div class="panel-head">
                 <h2>B-node Commands</h2>
@@ -338,6 +344,13 @@
                     <button id="readShuntDiagnostics" data-command="GET+CDBG" type="button" class="secondary">Read shunt debug</button>
             </section>
 
+            <section class="panel order-panel">
+              <div class="panel-head">
+                <h2>Saved Physical Order</h2>
+                <span class="muted">slot to B-node address</span>
+              </div>
+              <div id="bOrder" class="order"></div>
+            </section>
             <section class="panel rtc-panel">
               <div class="panel-head"><h2>RTC and SoC Restore</h2><span class="muted">UTC</span></div>
               <div class="debug-line"><span>Controller time (UTC)</span><strong id="rtcTime">Unavailable</strong></div>
@@ -356,21 +369,10 @@
               <p id="rtcError" class="error-text" role="alert"></p>
             </section>
           </div>
-          <section class="panel raw-panel">
-            <div class="panel-head">
-              <h2>Serial Log</h2>
-              <button id="clearLog" type="button" class="secondary">Clear</button>
-            </div>
-            <div id="rawLog" class="raw-log"></div>
-            <form id="commandForm" class="command-form">
-              <label>Serial command<input id="commandInput" placeholder="GET+CAPA" autocomplete="off" /></label>
-              <button type="submit">Send</button>
-            </form>
-            <p id="commandError" class="error-text"></p>
-          </section>
+
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=25"></script>
+    <script src="/static/app.js?v=26"></script>
   </body>
 </html>

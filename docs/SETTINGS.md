@@ -11,6 +11,12 @@ Open **Settings** on a verified controller to view its protection limits. The fi
 
 These fields correspond to the original desktop parameter editor. The GUI reads the controller before populating values. Older verified firmware supports individual parameter reads through **Read settings**, with editing unavailable. Editable protection settings require `txn_prms` and the matching `prms_v1` or `prms_v2` schema. Viewers can inspect the shared cached readings. [Original desktop parameters](https://github.com/tanmaylad77/CentralUnit_ConfigTool/blob/eeeb45b33e004f523fffb8f5bb2a61fcbe6f0be9/bms_stateclass.py)
 
+## Voltage-only preview
+
+The plot beside **Protection limits** updates as you edit. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
+
+Invalid or incomplete proposals clear the curves. Editing the preview sends no command. A source comparison against Central’s compiled voltage policy covered 23,436 direction/voltage comparisons across 18 parameter sets, including adjacent thresholds and zero taper current.
+
 ## Review and save
 
 1. Edit the desired fields and select **Review changes**. The service reads the controller again. The review lists each changed value in engineering units.

@@ -149,24 +149,13 @@ Important scaling:
 - `IINS`: firmware mA, displayed as amps independently of `ISHN`.
 - `CAPA`: integer Ah; `TEMP`: tenths of a degree C, normalized to C.
 
-The shunt table labels channels Shunt 1 through Shunt 8. Debug shows the
-selected channel and its zero-based CAN address. A V1 measurement-only reader
-can display fresh current from its selected shunt while charge and discharge
-remain inhibited and SoC remains untrusted. On V2, `ISHN`/`CFRESH` are the
-cumulative-charge-derived current/freshness used by the controller for SoC and
-current safety. `IINS`/`IFRESH` are display/debug measurements; fresh instant
-current never restores stale cumulative current. The current chart shows the
-same available cumulative readings as the table.
-Live readings require a connected serial link, the channel's firmware freshness
-flag, and value/flag receipt timestamps no older than two seconds. Live
-availability expires on a periodic redraw even if telemetry stops. The chart and
-table retain previously valid readings as muted **held** values, with their
-receipt ages, until fresh data returns or the connection/session changes. This
-browser display cache never changes controller freshness, SoC or safety inputs,
-and never substitutes instantaneous current for cumulative current. Channels
-without a previously valid reading stay unavailable. The receipt guard supplements
-the controller's freshness timeout; it is not a hardware sampling-age estimate.
-See [the persistent current display review](docs/CURRENT_DISPLAY_2026-10-09.md).
+**Dashboard** plots the 16 cell voltages and eight shunt channels. A filled marker shows a live reading, including zero or a small current. An outlined marker and “held” label identify the last valid value. A cross marks a channel without a valid reading. The chart also provides an accessible description of each channel and held age. V2 has a selector for cumulative and instantaneous current. Each stream uses its own firmware freshness flags. Debug shows the selected channel and its zero-based CAN address.
+
+The browser allows three seconds between current value/flag receipts. Explicit invalid flags, lockout and settings faults immediately remove live status. Held plot values clear when the connection, session or measurement revision changes. Pack current and power also use the three-second display window and require valid current, plus fresh voltage data for power. The read-only integration API retains its two-second measurement deadline. Controller thresholds and write gates are unchanged.
+
+A 35-second live V1 capture contained 19 distinct shunt receipt times. Of 18 intervals, 14 exceeded two seconds. The median was 2.064 s and the maximum was 2.085 s. The selected shunt freshness flags stayed healthy throughout.
+
+**Temperature** displays the heatmap on profiles reporting measured temperatures. The external-temperature V1 profile displays the configured Victron temperature from its advertised capability.
 
 `VFRESH` excludes stale cells from the chart and extrema. Missing, malformed,
 zero, and out-of-range cell values are unavailable. Firmware without `VFRESH`

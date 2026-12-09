@@ -7,7 +7,10 @@ const path = require('node:path');
 function dashboard() {
   const elements = new Map();
   const element = () => ({
-    children: [], textContent: '', value: '', handlers: {},
+    children: [], textContent: '', value: '', handlers: {}, dataset:{}, attributes:{},
+    toggleAttribute(key,on) { if (on) this.attributes[key] = ""; else delete this.attributes[key]; },
+    setAttribute(key,value) { this.attributes[key] = String(value); },
+    removeAttribute(key) { delete this.attributes[key]; },
     set innerHTML(value) { this.children = []; this.html = value; },
     get innerHTML() { return this.html || ''; },
     addEventListener(name, handler) { this.handlers[name] = handler; },
@@ -25,6 +28,7 @@ function dashboard() {
         return elements.get(id);
       },
       createElement: element,
+      createElementNS(ns, tag) { return {...element(), tag}; },
       querySelectorAll: () => [],
     },
     charts,
@@ -33,7 +37,6 @@ function dashboard() {
   // Boot is covered by the coordinator's browser check; run the actual render functions here.
   vm.runInContext(source.slice(0, source.lastIndexOf('boot().catch')), context);
   vm.runInContext(`
-    realDrawBarChart = drawBarChart;
     drawBarChart = (canvas, values, options) => charts.push({values, options});
     markVoltageFreshness = () => {};
     markHeatmapFreshness = () => {};
@@ -59,22 +62,33 @@ function snapshot() {
   };
 }
 
-function currentChart(view) {
-  return view.charts.findLast((chart) => chart.options.unit === "A");
+function plotReadout(view, row, column) {
+  const select = view.context.document.getElementById('currentStream');
+  const before = select.value;
+  select.value = column === 2 ? 'instant' : 'cumulative';
+  vm.runInContext('renderCurrent(state.latest)', view.context);
+  const description = view.elements.get('currentChart').attributes['aria-label'];
+  const match = description.match(new RegExp('Shunt ' + (row+1) + ', (.*?)(?=\\. Shunt |\\.$)'));
+  const result = column === 0 ? 'Shunt '+(row+1) : match[1];
+  select.value = before;
+  vm.runInContext('renderCurrent(state.latest)', view.context);
+  return result;
 }
 
-function cell(view, row, column) {
-  return view.elements.get('shuntReadings').children[row].children[column].textContent;
+function currentChart(view) {
+  const labels = Array.from({length:8}, (_, i) => plotReadout(view,i,1));
+  return {values:labels.map(text => text === 'Unavailable' ? null : parseFloat(text)),
+    options:{held:labels.map(text => text.includes('held'))}};
 }
 
 test('fresh signed and zero readings render consistently; absent shunts stay unavailable', () => {
   const view = dashboard();
   view.run(snapshot());
   assert.deepEqual(Array.from(currentChart(view).values), [0, -1.23, null, null, null, null, null, null]);
-  assert.equal(cell(view, 0, 1), '0.000 A · fresh');
-  assert.equal(cell(view, 1, 1), '-1.230 A · fresh');
-  assert.equal(cell(view, 1, 2), '-1.250 A · fresh');
-  assert.equal(cell(view, 7, 1), 'Stale / unavailable');
+  assert.equal(plotReadout(view, 0, 1), '0.000 A · live');
+  assert.equal(plotReadout(view, 1, 1), '-1.230 A · live');
+  assert.equal(plotReadout(view, 1, 2), '-1.250 A · live');
+  assert.equal(plotReadout(view, 7, 1), 'Unavailable');
 });
 
 test('fresh instantaneous frames do not restore stale cumulative current', () => {
@@ -83,28 +97,28 @@ test('fresh instantaneous frames do not restore stale cumulative current', () =>
   data.derived.shunts[1].cumulative_fresh = false;
   view.run(data);
   assert.equal(currentChart(view).values[1], null);
-  assert.equal(cell(view, 1, 1), 'Stale / unavailable');
-  assert.equal(cell(view, 1, 2), '-1.250 A · fresh');
+  assert.equal(plotReadout(view, 1, 1), 'Unavailable');
+  assert.equal(plotReadout(view, 1, 2), '-1.250 A · live');
 });
 
-test('receipt timeout holds chart and table honestly; disconnect clears both', () => {
+test('receipt timeout holds plot values; disconnect clears both', () => {
   for (const expiredKey of ['ISHN', 'CFRESH', 'IINS', 'IFRESH', 'disconnect']) {
     const view = dashboard();
     const data = snapshot();
     view.run(data);
     if (expiredKey === 'disconnect') data.connection.connected = false;
-    else data.updated_at[expiredKey] = new Date(Date.now() - 3000).toISOString();
+    else data.updated_at[expiredKey] = new Date(Date.now() - 3100).toISOString();
     view.run(data, 'refreshAgeChips()');
     const cumulativeStale = ['ISHN', 'CFRESH'].includes(expiredKey);
     const instantStale = ['IINS', 'IFRESH'].includes(expiredKey);
     assert.equal(currentChart(view).values[1], expiredKey === 'disconnect' ? null : -1.23);
     assert.equal(vm.runInContext('currentReadings(state.latest)[1].cumulative', view.context), cumulativeStale || expiredKey === 'disconnect' ? null : -1.23);
     if (expiredKey === 'disconnect') {
-      assert.equal(cell(view, 1, 1), 'Stale / unavailable');
-      assert.equal(cell(view, 1, 2), 'Stale / unavailable');
+      assert.equal(plotReadout(view, 1, 1), 'Unavailable');
+      assert.equal(plotReadout(view, 1, 2), 'Unavailable');
     } else {
-      assert.match(cell(view, 1, 1), cumulativeStale ? /held/ : /fresh/);
-      assert.match(cell(view, 1, 2), instantStale ? /held/ : /fresh/);
+      assert.match(plotReadout(view, 1, 1), cumulativeStale ? /held/ : /live/);
+      assert.match(plotReadout(view, 1, 2), instantStale ? /held/ : /live/);
     }
   }
 });
@@ -118,14 +132,14 @@ test('malformed telemetry cannot crash rendering or claim freshness/trust', () =
   data.derived.shunts[1].instant_fresh = '1';
   view.run(data);
   assert.equal(currentChart(view).values[0], null);
-  assert.equal(cell(view, 0, 2), 'Stale / unavailable');
-  assert.equal(cell(view, 1, 2), 'Stale / unavailable');
+  assert.equal(plotReadout(view, 0, 2), 'Unavailable');
+  assert.equal(plotReadout(view, 1, 2), 'Unavailable');
   assert.equal(view.elements.get('ICLK').style.color, 'var(--muted)');
   assert.equal(view.elements.get('svalChip').textContent, '--');
   assert.equal(view.elements.get('socRing').style['--soc-fill'], '0%');
   data.derived.shunts = 'bad';
   view.run(data);
-  assert.equal(cell(view, 0, 1), 'Stale / unavailable');
+  assert.equal(plotReadout(view, 0, 1), 'Unavailable');
 });
 
 test('missing or future receipt timestamps do not imply fresh readings', () => {
@@ -135,7 +149,7 @@ test('missing or future receipt timestamps do not imply fresh readings', () => {
     data.updated_at.ISHN = at;
     view.run(data);
     assert.equal(currentChart(view).values[1], null);
-    assert.equal(cell(view, 1, 1), 'Stale / unavailable');
+    assert.equal(plotReadout(view, 1, 1), 'Unavailable');
   }
 });
 
@@ -451,20 +465,20 @@ test('last good current stays visible as held with increasing age and returns to
   data.command_control = {server_polling:true, generation:1};
   const advance = clock(view, new Date(data.updated_at.ISHN).getTime());
   view.run(data);
-  advance(3000); view.run(data, 'refreshAgeChips()');
+  advance(3001); view.run(data, 'refreshAgeChips()');
   assert.equal(currentChart(view).values[1], -1.23);
   assert.equal(currentChart(view).options.held[1], true);
-  assert.match(cell(view, 1, 1), /-1.230 A · held · 3s old/);
+  assert.match(plotReadout(view, 1, 1), /-1.230 A · held · 3s old/);
   assert.equal(view.elements.get('currentAge').textContent, 'Held · 3s old');
   assert.equal(vm.runInContext('currentReadings(state.latest)[1].cumulative', view.context), null);
   advance(4000); view.run(data, 'refreshAgeChips()');
-  assert.match(cell(view, 1, 1), /held · 7s old/);
+  assert.match(plotReadout(view, 1, 1), /held · 7s old/);
   data.updated_at.ISHN = data.updated_at.CFRESH = vm.runInContext('new Date().toISOString()', view.context);
   data.derived.shunts[1].cumulative_amps = -2;
   view.run(data);
   assert.equal(currentChart(view).values[1], -2);
   assert.equal(currentChart(view).options.held[1], false);
-  assert.equal(cell(view, 1, 1), '-2.000 A · fresh');
+  assert.equal(plotReadout(view, 1, 1), '-2.000 A · live');
 });
 
 test('false flags hold independent last-good streams without caching invalid or unseen values', () => {
@@ -477,17 +491,17 @@ test('false flags hold independent last-good streams without caching invalid or 
   data.derived.shunts[0].instant_amps = NaN;
   view.run(data);
   assert.equal(currentChart(view).values[1], -1.23);
-  assert.match(cell(view, 1, 1), /held/);
+  assert.match(plotReadout(view, 1, 1), /held/);
   assert.match(view.elements.get('currentAge').textContent, /^Held · /);
   assert.doesNotMatch(view.elements.get('currentAge').textContent, /live/);
-  assert.doesNotMatch(cell(view, 1, 1), /live/);
-  assert.equal(cell(view, 1, 2), '2.500 A · fresh');
-  assert.match(cell(view, 0, 2), /0.000 A · held/);
-  assert.equal(cell(view, 7, 1), 'Stale / unavailable');
+  assert.doesNotMatch(plotReadout(view, 1, 1), /live/);
+  assert.equal(plotReadout(view, 1, 2), '2.500 A · live');
+  assert.match(plotReadout(view, 0, 2), /0.000 A · held/);
+  assert.equal(plotReadout(view, 7, 1), 'Unavailable');
   assert.equal(currentChart(view).values[7], null);
   data.derived.shunts[1].instant_fresh = false;
   view.run(data);
-  assert.match(cell(view, 1, 2), /2.500 A · held/);
+  assert.match(plotReadout(view, 1, 2), /2.500 A · held/);
 });
 
 test('held zero is retained and stale snapshots cannot seed an unseen stream', () => {
@@ -497,9 +511,9 @@ test('held zero is retained and stale snapshots cannot seed an unseen stream', (
   data.derived.shunts[0].cumulative_fresh = false; view.run(data);
   assert.equal(currentChart(view).values[0], 0);
   assert.equal(currentChart(view).options.held[0], true);
-  assert.match(cell(view, 0, 1), /0.000 A · held/);
+  assert.match(plotReadout(view, 0, 1), /0.000 A · held/);
   const empty = dashboard();
-  data.updated_at.ISHN = new Date(Date.now()-3000).toISOString();
+  data.updated_at.ISHN = new Date(Date.now()-3100).toISOString();
   empty.run(data);
   assert.equal(currentChart(empty).values[1], null);
 });
@@ -520,25 +534,8 @@ test('held current clears on disconnect, reconnect, BOOT generation and logout',
     if (boundary === 'logout') vm.runInContext('clearAccount()', view.context);
     view.run(data);
     assert.equal(currentChart(view).values[1], null, boundary);
-    assert.equal(cell(view, 1, 1), 'Stale / unavailable', boundary);
+    assert.equal(plotReadout(view, 1, 1), 'Unavailable', boundary);
   }
-});
-
-test('actual chart draws held signed and zero bars muted and labels them held', () => {
-  const view = dashboard();
-  const fills = [], labels = [];
-  const ctx = new Proxy({
-    fillRect(...args) { fills.push({color:this.fillStyle, args}); },
-    fillText(text) { labels.push({color:this.fillStyle, text}); },
-  }, {get: (obj, key) => key in obj ? obj[key] : (() => {})});
-  view.context.canvas = {width:560, height:260, getContext:() => ctx, getBoundingClientRect:() => ({width:560, height:260})};
-  view.context.document.body = {};
-  view.context.getComputedStyle = () => ({getPropertyValue:name => name});
-  vm.runInContext('realDrawBarChart(canvas, [-123.45, 0], {count:2, firstIndex:0, min:-400, max:400, unit:"A", decimals:2, transform:value => value, held:[true,true], xLabel:"Address", yLabel:"Cumulative current"})', view.context);
-  assert.equal(fills.filter(fill => fill.color === '--muted').length, 2);
-  assert.equal(labels.filter(label => label.text === 'held' && label.color === '--muted').length, 2);
-  assert.ok(labels.some(label => label.text === '-123.45'));
-  assert.ok(labels.some(label => label.text === '0.00'));
 });
 
 test('new connection cannot accept previous-connection current even when its flags are true', () => {
@@ -584,15 +581,15 @@ test('Info fallback uses verified identity and stays truthful when offline or un
   data.connection.controller_uid='001122aabbcc';
   data.command_control={server_polling:true,verified:true,capabilities:[]};
   view.run(data);
-  assert.equal(view.elements.get('infoChip').textContent,'Verified');
+  assert.match(view.elements.get('connectionBadge').textContent,/Verified/);
   assert.equal(view.elements.get('firmwareVersion').textContent,'central_v2_20261011');
   assert.doesNotMatch(view.elements.get('captureCapability').textContent,/RTC|protocol|transaction/i);
   data.telemetry.INFO='Controller boot information';view.run(data);
-  assert.equal(view.elements.get('infoChip').textContent,'Verified');
+  assert.match(view.elements.get('connectionBadge').textContent,/Verified/);
   data.connection.verified=false;view.run(data);
-  assert.equal(view.elements.get('infoChip').textContent,'Controller unverified · read-only');
+  assert.match(view.elements.get('connectionBadge').textContent,/Unverified/);
   data.connection.connected=false;view.run(data);
-  assert.equal(view.elements.get('infoChip').textContent,'Disconnected');
+  assert.match(view.elements.get('connectionBadge').textContent,/Disconnected/);
 });
 
 function v1Snapshot() {
@@ -612,9 +609,7 @@ test('V1 raw current is labelled honestly, holds through gaps and never borrows 
   vm.runInContext('state.auth={authenticated:true,role:"operator"}',view.context);
   view.run(data);
   assert.equal(currentChart(view).values[1],-1.23);
-  assert.equal(currentChart(view).options.yLabel,'Current');
-  assert.equal(view.elements.get('primaryCurrentHeading').textContent,'Current');
-  assert.equal(view.elements.get('instantCurrentHeading').hidden,true);
+  assert.equal(view.elements.get('currentStreamLabel').hidden,true);
   assert.equal(view.elements.get('externalTemperature').hidden,true);
   assert.equal(view.elements.get('TCLT').textContent,'Unavailable');
   assert.equal(view.elements.get('TLCK').textContent,'Unavailable');
@@ -622,11 +617,11 @@ test('V1 raw current is labelled honestly, holds through gaps and never borrows 
   data.telemetry.SOUR.cfresh=false;
   data.telemetry.IINS=[0,999];
   view.run(data);
-  assert.match(cell(view,1,1),/held/);
+  assert.match(plotReadout(view,1,1),/held/);
   assert.equal(currentChart(view).values[1],-1.23);
   advance(7000);view.run(data,'refreshAgeChips()');
   assert.match(view.elements.get('sourceStatus').textContent,/unavailable/);
-  assert.match(cell(view,1,1),/held/);
+  assert.match(plotReadout(view,1,1),/held/);
 });
 
 test('V1 missing selected shunt or freshness never appears as healthy zero current', () => {
@@ -635,7 +630,7 @@ test('V1 missing selected shunt or freshness never appears as healthy zero curre
     Object.assign(data.telemetry.SOUR,change);
     view.run(data);
     assert.equal(currentChart(view).values[1],null);
-    assert.equal(cell(view,1,1),'Stale / unavailable');
+    assert.equal(plotReadout(view,1,1),'Unavailable');
   }
 });
 
@@ -645,6 +640,8 @@ test('selected fresh current remains visible with inhibited limits and expires o
   data.telemetry.SOUR.commissioned = false;
   data.telemetry.CCLA = data.telemetry.DCLA = 0;
   data.telemetry.SVAL = false;
+  data.telemetry.IPCK = -1.23; data.telemetry.ICLK = false;
+  data.updated_at.IPCK = data.updated_at.ICLK = new Date(now).toISOString();
   data.derived.integration = {
     connected_verified:true, observed_at:new Date(now).toISOString(),
     current:{quality:"fresh", value_a:-1.23, valid_until:new Date(now + 1000).toISOString()},
@@ -652,13 +649,13 @@ test('selected fresh current remains visible with inhibited limits and expires o
   };
   view.run(data);
   assert.equal(currentChart(view).values[1], -1.23);
-  assert.equal(cell(view, 1, 0), "Shunt 2");
+  assert.equal(plotReadout(view, 1, 0), "Shunt 2");
   assert.equal(view.elements.get("shuntAddress").textContent, "Shunt 2 (address 1)");
   assert.equal(view.elements.get("currentSource").textContent, "Legacy shunt");
   assert.equal(view.elements.get("IPCK").textContent, "-1.23 A");
   assert.match(view.elements.get("sourceStatus").textContent, /Charge and discharge inhibited/);
   assert.equal(view.elements.get("svalChip").textContent, "Untrusted");
-  advance(1100);
+  advance(3100);
   view.run(data, 'refreshAgeChips()');
   assert.equal(view.elements.get("IPCK").textContent, "Unavailable");
 });
@@ -932,4 +929,85 @@ test('storage fault allows reviewed repair with unchanged values and verifies th
   await vm.runInContext('protectionAction("save")', view.context);
   assert.deepEqual(commands,['GET+PRMS','SET+PRMS=v1:0:3150:3400:200:150:250:200']);
   assert.equal(view.elements.get('reviewProtection').disabled, true);
+});
+
+test('dashboard display tolerates a 2.x second report interval while flags immediately remove live status', () => {
+  const view = dashboard(), data = v1Snapshot();
+  const at = Date.parse(data.updated_at.SOUR), advance = clock(view, at);
+  Object.assign(data.telemetry, {IPCK:-1.23, WPCK:-65, VPCK:53.33, ICLK:false});
+  for (const key of ['IPCK','WPCK','VPCK','ISHN','CFRESH','VFRESH','VCEL','ICLK']) data.updated_at[key] = new Date(at).toISOString();
+  data.derived.cells = Array.from({length:16}, () => ({stale:false}));
+  data.derived.integration = {connected_verified:true, current:{quality:'unavailable',value_a:null}};
+  view.run(data);
+  advance(2085); view.run(data,'refreshAgeChips()');
+  assert.equal(view.elements.get('IPCK').textContent,'-1.23 A');
+  assert.equal(view.elements.get('WPCK').textContent,'-65.00 W');
+  assert.equal(view.elements.get('currentAge').className,'age-chip fresh');
+  assert.match(plotReadout(view,1,1), /live/);
+  data.telemetry.ICLK = true; view.run(data);
+  assert.match(plotReadout(view,1,1), /held/);
+  assert.equal(view.elements.get('IPCK').textContent,'Unavailable');
+  data.telemetry.ICLK = false;
+  data.telemetry.CFRESH = [false,false]; view.run(data);
+  assert.equal(view.elements.get('WPCK').textContent,'Unavailable');
+  assert.match(plotReadout(view,1,1), /held/);
+  data.telemetry.CFRESH[1] = true;
+  data.derived.cells[7].stale = true; view.run(data);
+  assert.equal(view.elements.get('IPCK').textContent,'-1.23 A');
+  assert.equal(view.elements.get('WPCK').textContent,'Unavailable');
+  data.derived.cells[7].stale = false;
+  advance(916); view.run(data,'refreshAgeChips()');
+  assert.match(plotReadout(view,1,1), /held/);
+  for (const id of ['IPCK','WPCK']) assert.equal(view.elements.get(id).textContent,'Unavailable');
+  data.telemetry.SOUR.settings_fault = true; view.run(data);
+  assert.match(plotReadout(view,1,1), /held/);
+  data.command_control.measurement_revision = 2; view.run(data);
+  assert.equal(plotReadout(view,1,1),'Unavailable');
+});
+
+test('vertical plot gives zero and tiny currents visible markers, holds invalid readings and marks unseen channels', () => {
+  const view = dashboard(), data = snapshot();
+  data.derived.shunts[1].cumulative_amps = 0.35;
+  data.derived.shunts.push({cumulative_amps:250,cumulative_fresh:true});
+  view.run(data);
+  const svg = view.elements.get('currentChart');
+  const markerCount = cls => svg.children.filter(el => el.tag==='rect' && el.attributes.class===cls && el.attributes.height==='4').length;
+  assert.equal(markerCount('live-mark'),3);
+  assert.equal(svg.children.filter(el => el.textContent==='×').length,5);
+  assert.ok(svg.children.some(el => el.textContent==='0.35'));
+  assert.match(svg.attributes['aria-label'], /Shunt 1, 0.000 A · live/);
+  data.derived.shunts[1].cumulative_fresh=false; view.run(data);
+  assert.equal(markerCount('held-mark'),1);
+  assert.ok(svg.children.some(el => el.textContent==='held'));
+  view.run(data,'clearAccount()');
+  assert.equal(svg.children.length,0);
+  assert.equal(svg.dataset.signature,undefined);
+  assert.equal(svg.attributes['aria-label'],undefined);
+});
+
+test('voltage-only preview matches integer tapers, threshold steps, cutoffs and safe-band plateaus', () => {
+  const view = dashboard(), data = settingsSnapshot();
+  view.run(data);
+  const expected = [[2999,200,0],[3000,200,0],[3001,200,1],[3149,200,198],[3150,200,250],
+    [3300,200,250],[3400,200,250],[3401,149,250],[3549,1,250],[3550,0,250],[3551,0,250]];
+  for (const [mv,c,d] of expected) {
+    const value = vm.runInContext(`voltageLimitsAt(${mv},state.latest.telemetry.PRMS)`,view.context);
+    assert.equal(value.charge,c); assert.equal(value.discharge,d);
+  }
+  const svg = view.elements.get('limitChart');
+  assert.equal(svg.children.filter(el=>el.tag==='path').length,2);
+  assert.equal(view.elements.get('normalZone').textContent,'3.150–3.400 V');
+  const path = () => svg.children.find(el=>el.tag==="path" && el.attributes.class==="limit-line charge-line").attributes.d;
+  const oldPath = path();
+  view.run(data,'$("limitSHCV").value="3.425"; state.protection.edited.add("shcv"); renderProtection(snapshot)');
+  assert.notEqual(path(),oldPath);
+  assert.equal(view.elements.get('chargeZone').textContent,'3.425–3.550 V');
+  assert.equal(data.telemetry.PRMS.shcv,3400);
+  view.run(data,'$("limitSHCV").value=""; renderProtection(snapshot)');
+  assert.equal(svg.attributes.hidden,'');
+  assert.equal(svg.children.length,0);
+  assert.equal(svg.attributes['aria-label'],undefined);
+  assert.equal(view.elements.get('curveZones').hidden,true);
+  view.run(data,'clearAccount()');
+  assert.equal(svg.dataset.signature,undefined);
 });

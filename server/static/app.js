@@ -158,9 +158,7 @@ function renderProfile(snapshot) {
   const fault = source?.settings_fault ?? snapshot.derived?.integration?.settings_fault;
   $("controllerTitle").textContent = snapshot.connection?.verified === true ? raw ? "Central V1" : "Central V2" : "Battery management";
   $("currentTitle").textContent = "Shunt currents";
-  $("primaryCurrentHeading").textContent = raw ? "Current" : "Cumulative current";
-  $("instantCurrentHeading").hidden = raw;
-  $("currentNote").textContent = "Held values show the last valid reading and its age.";
+  $("currentStreamLabel").hidden = raw;
   const telemetry = snapshot.telemetry || {};
   let percent = Number.isFinite(telemetry.PSOC) ? Math.max(0, Math.min(100, telemetry.PSOC)) : null;
   let label = typeof telemetry.SVAL !== "boolean" ? "--" : telemetry.SVAL ? "Trusted" : "Untrusted";
@@ -302,7 +300,12 @@ function clearAccount(message = "") {
   $("loginPassword").value = "";
   $("actionResults").replaceChildren();
   $("rawLog").replaceChildren();
-  $("shuntReadings").replaceChildren();
+  for (const id of ["currentChart", "limitChart"]) {
+    $(id).replaceChildren();
+    $(id).removeAttribute("aria-label");
+    delete $(id).dataset.signature;
+  }
+  $("currentStream").value = "cumulative";
   $("bOrder").replaceChildren();
   $("heatTooltip").hidden = true;
   $("loginError").textContent = message;
@@ -412,12 +415,7 @@ function render(snapshot) {
   $("captureCapability").textContent = snapshot.command_control?.capabilities !== undefined ? "Clear removes the active map. Read the order to check the result." : "";
   for (const error of [state.connectionError, state.portsError]) if (error) $("portStatus").textContent += ` · ${error}`;
   $("lastLine").textContent = `Last line: ${formatTime(connection.last_line_at)}`;
-  $("rxChip").textContent = formatTime(connection.last_line_at);
   $("bootChip").textContent = formatBoot(telemetry.BOOT);
-  $("infoChip").textContent = connection.disconnecting ? "Disconnecting" : !connection.connected ? "Disconnected" :
-    connection.verified === true ? "Verified" :
-    "Controller unverified · read-only";
-
   for (const key of ["VPCK", "RCAP", "VCLV", "VCHV", "STAT"]) {
     $(key).textContent = formatValue(telemetry[key], units[key]);
   }
@@ -468,7 +466,7 @@ function setupPageNavigation() {
       for (const pageEl of document.querySelectorAll(".page")) {
         pageEl.classList.toggle("active", pageEl.id === `page-${page}`);
       }
-      if (page === "telemetry" && state.latest) {
+      if (["dashboard", "temperature"].includes(page) && state.latest) {
         const telemetry = state.latest.telemetry || {};
         renderCharts(telemetry, state.latest.derived?.cells || [], state.latest.updated_at || {});
         renderCurrent(state.latest);
@@ -1303,20 +1301,24 @@ async function sendBNodeAction(action) {
   }
 }
 
+// Browser display grace only. Device validity flags and backend deadlines remain authoritative.
+function displayReceipt(snapshot, key, now, maxAge = 3000) {
+  const at = Date.parse(snapshot.updated_at?.[key]);
+  const started = snapshot.connection?.last_connected_at;
+  return snapshot.connection?.connected === true && !snapshot.connection.disconnecting &&
+    !state.bnode.disconnecting && snapshot.command_control?.verified !== false &&
+    now >= at && now - at <= maxAge && (!started || at >= Date.parse(started));
+}
+
 function currentReadings(snapshot, now = Date.now()) {
-  const recent = (key) => {
-    const at = snapshot.updated_at?.[key];
-    const age = now - new Date(at).getTime();
-    return snapshot.connection?.connected === true && snapshot.connection?.disconnecting !== true && typeof at === "string" &&
-      (!snapshot.connection?.last_connected_at || at >= snapshot.connection.last_connected_at) &&
-      Number.isFinite(age) && age >= 0 && age <= 2000;
-  };
+  const recent = key => displayReceipt(snapshot, key, now);
+  const flag = (key, index) => !Object.hasOwn(snapshot.telemetry || {}, key) || snapshot.telemetry[key]?.[index] === true;
   const shunts = Array.isArray(snapshot.derived?.shunts) ? snapshot.derived.shunts : [];
   const source = sourceStatus(snapshot, now);
-  const settingsOk = source ? source.settings_fault === false : !controllerFeatures(snapshot).source_status && snapshot.derived?.integration?.settings_fault !== true;
+  const settingsOk = snapshot.telemetry?.ICLK !== true && (source ? source.settings_fault === false : !controllerFeatures(snapshot).source_status && snapshot.derived?.integration?.settings_fault !== true);
   if (controllerFeatures(snapshot).current_source === "legacy_raw_host") {
     return Array.from({ length: 8 }, (_, index) => ({address:index,
-      raw: settingsOk && source?.cfresh === true && source.shunt === index && recent("CFRESH") && recent("ISHN") && shunts[index]?.raw_fresh === true && Number.isFinite(shunts[index]?.raw_amps) ? shunts[index].raw_amps : null}));
+      raw: settingsOk && source?.cfresh === true && source.shunt === index && recent("CFRESH") && recent("ISHN") && flag("CFRESH",index) && shunts[index]?.raw_fresh === true && Number.isFinite(shunts[index]?.raw_amps) ? shunts[index].raw_amps : null}));
   }
   const cumulativeRecent = settingsOk && recent("CFRESH") && recent("ISHN");
   const instantRecent = settingsOk && recent("IFRESH") && recent("IINS");
@@ -1324,8 +1326,8 @@ function currentReadings(snapshot, now = Date.now()) {
     const shunt = shunts[index] || {};
     return {
       address: index,
-      cumulative: cumulativeRecent && shunt.cumulative_fresh === true && Number.isFinite(shunt.cumulative_amps) ? shunt.cumulative_amps : null,
-      instant: instantRecent && shunt.instant_fresh === true && Number.isFinite(shunt.instant_amps) ? shunt.instant_amps : null,
+      cumulative: cumulativeRecent && (source?.shunt !== index || source.cfresh === true) && flag("CFRESH",index) && shunt.cumulative_fresh === true && Number.isFinite(shunt.cumulative_amps) ? shunt.cumulative_amps : null,
+      instant: instantRecent && flag("IFRESH",index) && shunt.instant_fresh === true && Number.isFinite(shunt.instant_amps) ? shunt.instant_amps : null,
     };
   });
 }
@@ -1339,7 +1341,7 @@ function heldCurrentAge(at) {
 function displayedCurrent(snapshot, now = Date.now()) {
   const live = currentReadings(snapshot, now);
   const connection = snapshot.connection || {};
-  if (connection.connected !== true || connection.disconnecting === true || state.bnode.disconnecting || snapshot.command_control?.verified === false) {
+  if (connection.connected !== true || connection.disconnecting === true || state.bnode.disconnecting || connection.verified === false || snapshot.command_control?.verified === false) {
     state.currentHold = null;
     return live.map(reading => ({ ...reading, raw: null, cumulative: null, instant: null }));
   }
@@ -1361,63 +1363,95 @@ function displayedCurrent(snapshot, now = Date.now()) {
   });
 }
 
+function svgPart(parent, name, attributes, label) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  if (label !== undefined) element.textContent = label;
+  parent.appendChild(element);
+  return element;
+}
+
+function renderShuntPlot(readings, stream) {
+  const svg = $("currentChart");
+  const rows = readings.map(row => {
+    const value = row[stream];
+    const held = row[stream + "Held"];
+    const status = !Number.isFinite(value) ? "Unavailable" :
+      value.toFixed(3) + " A · " + (held ? "held · " + heldCurrentAge(row[stream + "At"]) : "live");
+    return {value, held, status};
+  });
+  const signature = JSON.stringify([stream, rows]);
+  if (svg.dataset.signature === signature) return;
+  svg.dataset.signature = signature;
+  svg.replaceChildren();
+  const name = stream === "raw" ? "Shunt current" : stream === "instant" ? "Instantaneous current" : "Cumulative current";
+  svg.setAttribute("aria-label", name + ". " + rows.map((r, i) => "Shunt " + (i + 1) + ", " + r.status).join(". ") + ".");
+  const zero = 119, half = 65, left = 43, right = 468;
+  const extent = Math.max(1, ...rows.map(r => Math.abs(r.value || 0)));
+  const text = (value,x,y,anchor="middle") => svgPart(svg,"text",{x,y,"text-anchor":anchor,"font-size":14},value);
+  text("Current (A)",4,16,"start");
+  for (const tick of [-1, 0, 1]) {
+    const y = zero - tick * half;
+    svgPart(svg, "line", {x1:left, x2:right, y1:y, y2:y, class:"grid-line"});
+    text(String(Number((tick*extent).toFixed(3))),left-5,y+4,"end");
+  }
+  rows.forEach(({value, held}, i) => {
+    const x = left + (right-left)*(i+.5)/rows.length;
+    text(String(i+1), x, 207);
+    if (!Number.isFinite(value)) {
+      text("×",x,zero+4);
+      return;
+    }
+    const y = zero - value / extent * half;
+    svgPart(svg, "rect", {x:x-8,y:Math.min(zero,y),width:16,height:Math.max(2,Math.abs(y-zero)),
+      class:held ? "held-mark" : "live-mark"});
+    svgPart(svg, "rect", {x:x-9,y:y-2,width:18,height:4,class:held ? "held-mark" : "live-mark"});
+    const label = text(String(Number(value.toFixed(3))),x,value < 0 ? y+16 : y-7);
+    if (label.textContent.length > 5) {
+      label.setAttribute("textLength", 46);
+      label.setAttribute("lengthAdjust", "spacingAndGlyphs");
+    }
+    if (held) text("held",x,value < 0 ? y-7 : y+16);
+  });
+  text("Shunt", (left+right)/2, 227);
+  text("■ Live     □ Held     × Unavailable", (left+right)/2, 252);
+
+}
+
 function renderCurrent(snapshot) {
   const now = Date.now();
-  const integration = snapshot.derived?.integration;
-  const packCurrent = integration?.current;
-  const live = integration?.connected_verified === true && packCurrent?.quality === "fresh" &&
-    Number.isFinite(packCurrent.value_a) && Date.parse(integration.observed_at) <= now && now < Date.parse(packCurrent.valid_until);
-  $("IPCK").textContent = live ? formatValue(packCurrent.value_a, "A") : "Unavailable";
-  const powerAt = Date.parse(snapshot.updated_at?.WPCK);
-  const voltage = integration?.voltage;
-  const powerLive = live && voltage?.quality === "fresh" && now < Date.parse(voltage.valid_until) &&
-    powerAt <= now && now - powerAt < 2000 && (!snapshot.connection?.last_connected_at || powerAt >= Date.parse(snapshot.connection.last_connected_at));
-  $("WPCK").textContent = powerLive && Number.isFinite(snapshot.telemetry?.WPCK) ? formatValue(snapshot.telemetry.WPCK, "W") : "Unavailable";
-  // Held values exist only in this browser display cache; live availability stays strict.
-  const readings = displayedCurrent(snapshot);
-  const raw = controllerFeatures(snapshot).current_source === "legacy_raw_host";
+  const readings = displayedCurrent(snapshot, now);
+  const features = controllerFeatures(snapshot);
+  const raw = features.current_source === "legacy_raw_host";
   const primary = raw ? "raw" : "cumulative";
-  const held = readings.filter(shunt => shunt[`${primary}Held`]);
+  const stream = !raw && $("currentStream").value === "instant" ? "instant" : primary;
+  const source = sourceStatus(snapshot, now);
+  const selected = source ? readings[source.shunt] : null;
+  const live = row => row && Number.isFinite(row[primary]) && !row[primary + "Held"];
+  const telemetry = snapshot.telemetry || {};
+  const recent = (key, ms) => displayReceipt(snapshot, key, now, ms);
+  const packLive = snapshot.connection?.verified === true && snapshot.derived?.integration?.connected_verified === true &&
+    recent("IPCK") && Number.isFinite(telemetry.IPCK) && recent("ICLK", 6000) && telemetry.ICLK === false &&
+    (features.source_status ? source?.cfresh === true && live(selected) : readings.some(live));
+  $("IPCK").textContent = packLive ? formatValue(telemetry.IPCK, "A") : "Unavailable";
+  const cells = snapshot.derived?.cells;
+  const powerLive = packLive && recent("WPCK") && recent("VPCK") && recent("VCEL") && recent("VFRESH") &&
+    Number.isFinite(telemetry.VPCK) && (!features.source_status || source?.vfresh === true) &&
+    cells?.length === (snapshot.profile?.cell_count || 16) && cells.every(cell => cell.stale === false);
+  $("WPCK").textContent = powerLive && Number.isFinite(telemetry.WPCK) ? formatValue(telemetry.WPCK, "W") : "Unavailable";
+  const held = readings.filter(row => row[stream + "Held"]);
   if (held.length) {
-    const oldest = held.map(shunt => shunt[`${primary}At`]).sort()[0];
-    $("currentAge").textContent = `Held · ${heldCurrentAge(oldest)}`;
+    const oldest = held.map(row => row[stream + "At"]).sort()[0];
+    $("currentAge").textContent = "Held · " + heldCurrentAge(oldest);
     $("currentAge").className = "age-chip stale";
-  } else if (readings.some(shunt => shunt[primary] !== null)) {
-    renderAgeChip("currentAge", snapshot.updated_at?.ISHN);
+  } else if (readings.some(row => Number.isFinite(row[stream]))) {
+    renderAgeChip("currentAge", snapshot.updated_at?.[stream === "instant" ? "IINS" : "ISHN"]);
+    $("currentAge").className = "age-chip fresh";
   } else {
     $("currentAge").textContent = "Unavailable";
     $("currentAge").className = "age-chip stale";
   }
-  drawBarChart($("currentChart"), readings.map(shunt => shunt[primary]), {
-    count: 8,
-    firstIndex: 1,
-    min: -400,
-    max: 400,
-    unit: "A",
-    transform: amps => Number.isFinite(amps) ? amps : null,
-    decimals: 2,
-    held: readings.map(shunt => shunt[`${primary}Held`] === true),
-    xLabel: "Shunt",
-    yLabel: raw ? "Current" : "Cumulative current",
-  });
-  const body = $("shuntReadings");
-  body.replaceChildren();
-  for (const shunt of readings) {
-    const row = document.createElement("tr");
-    const address = document.createElement("td");
-    address.textContent = `Shunt ${shunt.address + 1}`;
-    row.appendChild(address);
-    for (const stream of (raw ? ["raw"] : ["cumulative", "instant"])) {
-      const cell = document.createElement("td");
-      const value = shunt[stream];
-      const isHeld = shunt[`${stream}Held`];
-      const status = isHeld ? `held · ${heldCurrentAge(shunt[`${stream}At`])}` : "fresh";
-      cell.textContent = value !== null ? `${value.toFixed(3)} A · ${status}` : "Stale / unavailable";
-      if (isHeld) cell.className = "muted";
-      row.appendChild(cell);
-    }
-    body.appendChild(row);
-  }
+  renderShuntPlot(readings, stream);
 }
 
 const limitFields = {
@@ -1439,7 +1473,8 @@ function displayLimit(key, value) {
 function clearProtection() {
   state.protection = {identity: null, edited: new Set(), review: null, busy: false, message: ""};
   for (const key of Object.keys(limitFields)) $("limit" + key.toUpperCase()).value = "";
-  for (const id of ["voltageCutoffs","chargeCutoff","dischargeCutoff","chargeTempCutoffs","dischargeTempCutoffs"]) $(id).textContent = "";
+  for (const id of ["voltageCutoffs","chargeCutoff","dischargeCutoff","chargeTempCutoffs","dischargeTempCutoffs","chargeZone","dischargeZone","normalZone","limitChartStatus"]) $(id).textContent = "";
+  $("curveZones").hidden = true;
   $("protectionPanel").hidden = true;
   $("protectionChanges").replaceChildren();
   $("protectionReview").hidden = true;
@@ -1467,6 +1502,69 @@ function protectionDraft(actual) {
     return {error: "Temperature thresholds must increase between the fixed cutoffs."};
   const changes = keys.filter(key => values[key] !== actual[key]);
   return {changes, values, payload: [actual.profile, actual.rev, ...keys.map(key => values[key])].join(":")};
+}
+
+// Positive integer division matches Central's millivolt/whole-amp voltage policy.
+function voltageLimitsAt(mv, p) {
+  return {
+    charge: mv <= p.shcv ? p.cnam : mv >= p.chcv ? 0 :
+      Math.trunc(p.csam * (p.chcv - mv) / (p.chcv - p.shcv)),
+    discharge: mv <= p.clcv ? 0 : mv >= p.slcv ? p.dnam :
+      Math.trunc(p.dsam * (mv - p.clcv) / (p.slcv - p.clcv)),
+  };
+}
+
+function renderLimitPreview(params) {
+  const svg = $("limitChart");
+  const signature = JSON.stringify(params);
+  if (svg.dataset.signature === signature) return;
+  svg.dataset.signature = signature;
+  svg.replaceChildren();
+  svg.toggleAttribute("hidden", !params);
+  $("curveZones").hidden = !params;
+  $("limitChartStatus").textContent = params
+    ? "After a cutoff, that direction stays at 0 A until its recovery voltage. Actual limits also depend on controller status."
+    : "A complete, valid set of limits is needed for the preview.";
+  if (!params) { svg.removeAttribute("aria-label"); return; }
+  const p = params;
+  const range = (low, high) => (low/1000).toFixed(3) + "–" + (high/1000).toFixed(3) + " V";
+  $("dischargeZone").textContent = range(p.clcv, p.slcv);
+  $("normalZone").textContent = range(p.slcv, p.shcv);
+  $("chargeZone").textContent = range(p.shcv, p.chcv);
+  const max = Math.max(p.cnam, p.dnam);
+  const left = 42, right = 434, top = 53, bottom = 172;
+  const x = mv => left + (mv - p.clcv) / (p.chcv - p.clcv) * (right-left);
+  const y = amps => bottom - amps / max * (bottom-top);
+  const label = (value, x, y, anchor = "middle") => svgPart(svg, "text", {x, y, "text-anchor":anchor, "font-size":12}, value);
+  const line = (x1, y1, x2, y2, cls) => svgPart(svg, "line", {x1,y1,x2,y2,class:cls});
+  svg.setAttribute("aria-label", `Voltage-only draft limits. Discharge tapers below ${p.slcv/1000} V from ${p.dsam} A to zero at ${p.clcv/1000} V. Charge tapers above ${p.shcv/1000} V from ${p.csam} A to zero at ${p.chcv/1000} V. Normal limits: ${p.cnam} A charge, ${p.dnam} A discharge.`);
+  line(left, 10, left+24, 10, "limit-line charge-line");
+  label("Charge", left+29, 14, "start");
+  line(left+135, 10, left+159, 10, "limit-line discharge-line");
+  label("Discharge", left+164, 14, "start");
+  label("Current (A)", 4, 40, "start");
+  for (const [low, high, cls] of [[p.clcv,p.slcv,"discharge-zone"],[p.slcv,p.shcv,"normal-zone"],[p.shcv,p.chcv,"charge-zone"]]) {
+    svgPart(svg, "rect", {x:x(low), y:top, width:x(high)-x(low), height:bottom-top, class:cls, opacity:.12});
+  }
+  for (const at of [0, Math.round(max/2), max]) {
+    line(left, y(at), right, y(at), "grid-line");
+    label(String(at), left-6, y(at)+4, "end");
+  }
+  for (const key of ["charge", "discharge"]) {
+    let prev = voltageLimitsAt(p.clcv, p)[key];
+    let path = `M${left},${y(prev)}`;
+    for (let mv = p.clcv+1; mv <= p.chcv; mv++) {
+      const amps = voltageLimitsAt(mv, p)[key];
+      if (amps !== prev) { path += `H${x(mv).toFixed(2)}V${y(amps).toFixed(2)}`; prev = amps; }
+    }
+    svgPart(svg, "path", {d:path+"H"+right, class:"limit-line "+key+"-line"});
+  }
+  for (const mv of [p.clcv,p.slcv,p.shcv,p.chcv]) {
+    line(x(mv),bottom,x(mv),bottom+5,"grid-line");
+  }
+  label((p.clcv/1000).toFixed(3),left,193,"start");
+  label((p.chcv/1000).toFixed(3),right,193,"end");
+  label("Cell voltage (V)",(left+right)/2,222);
 }
 
 function protectionBaseline(actual) {
@@ -1504,6 +1602,12 @@ function renderProtection(snapshot) {
   for (const [id, low, high] of [["chargeTempCutoffs","cctl","ccth"],["dischargeTempCutoffs","dctl","dcth"]])
     $(id).textContent = actual?.[low] != null && actual[high] != null ? `Fixed cutoffs · ${actual[low]}–${actual[high]} °C` : "";
   const draft = atomic && actual ? protectionDraft(actual) : {};
+  let preview = draft.values ? {...actual, ...draft.values} : null;
+  if (!atomic && actual && ["clcv","slcv","shcv","chcv","cnam","csam","dnam","dsam"].every(k => Number.isInteger(actual[k])) &&
+      actual.clcv >= 500 && actual.chcv <= 5000 && actual.clcv < actual.slcv && actual.slcv < actual.shcv && actual.shcv < actual.chcv &&
+      0 <= actual.csam && actual.csam < actual.cnam && actual.cnam <= 300 && 0 <= actual.dsam && actual.dsam < actual.dnam && actual.dnam <= 300)
+    preview = actual;
+  renderLimitPreview(preview);
   if (editor.review && (draft.payload !== editor.review.payload || protectionBaseline(actual) !== editor.review.baseline)) {
     editor.review = null;
     editor.message = "Settings changed. Review your edits again.";
@@ -1743,6 +1847,7 @@ async function boot() {
   setInterval(refreshAgeChips, 1000);
 
   setupPageNavigation();
+  $("currentStream").addEventListener("change", () => { if (state.latest) renderCurrent(state.latest); });
   $("themeToggle").addEventListener("change", () => {
     state.dark = $("themeToggle").checked;
     applyTheme();
