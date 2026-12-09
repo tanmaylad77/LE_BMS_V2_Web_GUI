@@ -20,7 +20,7 @@ $env:LE_BMS_DATA_DIR = Join-Path $env:LOCALAPPDATA 'le-bms-web'
 & $python -m uvicorn server.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
 
-Create the account once and enter its passphrase at the local prompts. Subsequent
+Create the account once and enter its password at the local prompts. Subsequent
 launches use the same directory and skip `create-admin`. Open
 `http://127.0.0.1:8000` in a browser on the Windows computer. To view it over
 an existing SSH connection, use `ssh -N -L 127.0.0.1:8000:127.0.0.1:8000 user@host`

@@ -646,6 +646,7 @@ function hasActivePulse() {
 function drawBarChart(canvas, values, options) {
   resizeCanvasToDisplaySize(canvas);
   const ctx = canvas.getContext("2d");
+  const fontFamily = css("--ui-font");
   const width = canvas.width;
   const height = canvas.height;
   const pad = { left: 62, right: 14, top: 26, bottom: 50 };
@@ -663,7 +664,7 @@ function drawBarChart(canvas, values, options) {
   ctx.strokeStyle = css("--chart-grid");
   ctx.fillStyle = css("--muted");
   ctx.lineWidth = 1;
-  ctx.font = "13px Segoe UI, Arial, sans-serif";
+  ctx.font = `13px ${fontFamily}`;
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
 
@@ -709,7 +710,7 @@ function drawBarChart(canvas, values, options) {
       ctx.fillStyle = css(held ? "--muted" : "--bad");
       ctx.fillRect(x, baseY - 2, barW, 3);
       if (held) {
-        ctx.font = "12px Segoe UI, Arial, sans-serif";
+        ctx.font = `12px ${fontFamily}`;
         ctx.fillText(value.toFixed(options.decimals), x + barW / 2, baseY - 18);
         ctx.fillText("held", x + barW / 2, baseY - 32);
       }
@@ -723,7 +724,7 @@ function drawBarChart(canvas, values, options) {
       ctx.fillRect(x - 2, Math.min(y, baseY) - 2, barW + 4, Math.max(5, Math.abs(baseY - y) + 4));
     }
     ctx.fillStyle = css(held ? "--muted" : "--chart-blue");
-    ctx.font = "12px Segoe UI, Arial, sans-serif";
+    ctx.font = `12px ${fontFamily}`;
     if (i % valueLabelEvery === 0) ctx.fillText(value.toFixed(options.decimals), x + barW / 2, Math.min(y, baseY) - 18);
     if (held) ctx.fillText("held", x + barW / 2, Math.min(y, baseY) - 32);
   }
@@ -763,6 +764,7 @@ function heatmapModel(canvas, temps) {
 function drawHeatmap(canvas, temps, hover = null) {
   resizeCanvasToDisplaySize(canvas);
   const ctx = canvas.getContext("2d");
+  const fontFamily = css("--ui-font");
   const width = canvas.width;
   const height = canvas.height;
   const { cols, rows, pad, sourceStride, plotW, plotH, cellW, cellH } = heatmapModel(canvas, temps);
@@ -789,7 +791,7 @@ function drawHeatmap(canvas, temps, hover = null) {
 
       if (cellW > 44 && cellH > 21) {
         ctx.fillStyle = reading.textColor;
-        ctx.font = "700 11px Segoe UI, Arial, sans-serif";
+        ctx.font = `700 11px ${fontFamily}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(reading.label, pad.left + stack * cellW + cellW / 2, pad.top + sensor * cellH + cellH / 2);
@@ -799,7 +801,7 @@ function drawHeatmap(canvas, temps, hover = null) {
 
   ctx.strokeStyle = css("--chart-grid");
   ctx.fillStyle = css("--muted");
-  ctx.font = "12px Segoe UI, Arial, sans-serif";
+  ctx.font = `12px ${fontFamily}`;
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
   for (let row = 0; row < rows; row += 1) {
@@ -822,7 +824,7 @@ function drawHeatmap(canvas, temps, hover = null) {
   ctx.fillText("Cell Stack", pad.left + plotW / 2, height - 16);
 
   if (hover) {
-    drawHeatmapHover(ctx, hover, { pad, cellW, cellH, plotW, rows }, temps);
+    drawHeatmapHover(ctx, hover, { pad, cellW, cellH, plotW, rows }, temps, fontFamily);
   }
 }
 
@@ -877,7 +879,7 @@ function heatmapPointFromEvent(canvas, event, temps) {
   };
 }
 
-function drawHeatmapHover(ctx, hover, model, temps) {
+function drawHeatmapHover(ctx, hover, model, temps, fontFamily) {
   const x = hover.x;
   const y = hover.y;
   ctx.save();
@@ -907,7 +909,7 @@ function drawHeatmapHover(ctx, hover, model, temps) {
   ctx.strokeRect(insetX + 14, insetY + 16, 62, 62);
 
   ctx.fillStyle = reading.textColor;
-  ctx.font = "700 14px Segoe UI, Arial, sans-serif";
+  ctx.font = `700 14px ${fontFamily}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(reading.label, insetX + 45, insetY + 47);
@@ -915,10 +917,10 @@ function drawHeatmapHover(ctx, hover, model, temps) {
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
   ctx.fillStyle = css("--text");
-  ctx.font = "700 14px Segoe UI, Arial, sans-serif";
+  ctx.font = `700 14px ${fontFamily}`;
   ctx.fillText(`Stack ${hover.stack + 1}`, insetX + 90, insetY + 32);
   ctx.fillStyle = css("--muted");
-  ctx.font = "12px Segoe UI, Arial, sans-serif";
+  ctx.font = `12px ${fontFamily}`;
   ctx.fillText(`Sensor ${hover.sensor + 1}`, insetX + 90, insetY + 54);
   ctx.restore();
 }

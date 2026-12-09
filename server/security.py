@@ -89,7 +89,7 @@ class Settings:
 
 def password_hash(password: str) -> str:
     if not 12 <= len(password) <= 128:
-        raise ValueError("Use a passphrase of 12–128 characters.")
+        raise ValueError("Use a password of 12–128 characters.")
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, ITERATIONS)
     return f"pbkdf2_sha256${ITERATIONS}${salt.hex()}${digest.hex()}"

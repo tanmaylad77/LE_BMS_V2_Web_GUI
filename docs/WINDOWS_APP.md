@@ -21,7 +21,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repo\tools\Setup-Windo
 The execution policy option applies to this PowerShell process. Organization-managed
 execution policies can take precedence.
 
-Setup prompts for a username and passphrase only when the selected state store
+Setup prompts for a username and password only when the selected state store
 has no accounts. It installs runtime dependencies in a dedicated virtual
 environment, registers a limited interactive task at user logon, starts it if
 needed, installs the app into a dedicated Edge profile, and creates both

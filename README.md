@@ -8,6 +8,18 @@ Documentation: [index](docs/INDEX.md), [access and command handling](docs/ACCESS
 
 The Dashboard shunt plot uses a fixed −300 to +300 A scale. Each fresh stream report briefly highlights the live channels, including equal-valued readings. Reduced-motion preferences suppress the pulse. A cap marks each measured value, dashed marks indicate held readings, and **n/a** identifies unavailable channels. Values beyond the scale retain their numeric labels at the chart edge.
 
+## How the dashboard connects
+
+The Windows desktop app opens an Edge window onto the local dashboard. One
+Python process serves the pages with FastAPI, owns the controller’s serial
+connection, and streams telemetry to signed-in clients over a WebSocket.
+Closing the window leaves that process running. When an operator saves a
+setting, the browser sends an authenticated HTTP request. The backend command
+broker checks permissions and controller state, sends the serial command,
+and checks the controller’s reply. For protection settings it also reads back
+the complete configuration before reporting success. The controller firmware
+enforces the pack’s operating limits. [Access and command handling](docs/ACCESS_AND_COMMANDS.md)
+
 ## Setup
 
 On Windows, install the **Loup Energy** desktop app and its per-user dashboard task with the [Windows app installer](docs/WINDOWS_APP.md).

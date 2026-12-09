@@ -1,8 +1,9 @@
 :root {
   color-scheme: dark;
+  --ui-font: Helvetica, Arial, sans-serif;
   --bg: #0d1117;
-  --page-wash: #172731;
-  --page-rule: rgb(151 185 205 / 5%);
+  --page-wash: #162747;
+  --page-rule: rgb(140 171 228 / 5%);
   --panel: #151a21;
   --panel-soft: #1d2430;
   --line: #2d3645;
@@ -11,16 +12,15 @@
   --good: #2fb66d;
   --warn: #e0a93f;
   --bad: #f05b50;
-  --accent: #1a7891;
-  --accent-soft: #15394a;
-  --cyan: #38c7d3;
+  --accent: #0066ff;
+  --accent-text: #80b0ff;
   --chart-grid: #2a3340;
-  --chart-blue: #55a6ff;
-  --chart-fill: #2d6cdf;
+  --chart-blue: #75adff;
+  --chart-fill: #337dff;
   --limit-zone-fallback: #303e4b;
-  --limit-charge: #86d9ff;
+  --limit-charge: #99bdff;
   --limit-discharge: #ffc27a;
-  --nav-hover: #263d4a;
+  --nav-hover: #22395f;
   --hot: #f45b69;
   --warm: #f7b955;
   --nominal: #2fd38a;
@@ -31,8 +31,8 @@
 body.light {
   color-scheme: light;
   --bg: #f5f7fa;
-  --page-wash: #dce7ed;
-  --page-rule: rgb(39 78 98 / 6%);
+  --page-wash: #dce8ff;
+  --page-rule: rgb(43 72 126 / 6%);
   --panel: #ffffff;
   --panel-soft: #eef3f7;
   --line: #d7e0e8;
@@ -41,16 +41,14 @@ body.light {
   --good: #168450;
   --warn: #a86800;
   --bad: #c53a32;
-  --accent: #17789c;
-  --accent-soft: #e2f3f8;
-  --cyan: #0aa7b4;
+  --accent-text: #004fc7;
   --chart-grid: #d7e0e8;
-  --chart-blue: #1d70cf;
-  --chart-fill: #2c7be5;
+  --chart-blue: #0058dc;
+  --chart-fill: #0066ff;
   --limit-zone-fallback: #d6e2e9;
-  --limit-charge: #005584;
+  --limit-charge: #004bbd;
   --limit-discharge: #873d08;
-  --nav-hover: #d6e8ef;
+  --nav-hover: #d8e6ff;
   --hot: #cf313f;
   --warm: #bb7a07;
   --nominal: #168450;
@@ -69,7 +67,7 @@ body {
   background-image: linear-gradient(135deg, var(--page-wash), transparent 48%),
     repeating-linear-gradient(135deg, transparent 0 95px, var(--page-rule) 95px 96px);
   color: var(--text);
-  font-family: Inter, "Segoe UI", Roboto, Arial, sans-serif;
+  font-family: var(--ui-font);
 }
 
 button,
@@ -148,7 +146,7 @@ h2 {
 }
 
 h3 {
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 1rem;
   font-weight: 760;
   text-align: center;
@@ -556,7 +554,7 @@ body.light .heat-tooltip {
 .heat-tooltip strong {
   display: block;
   margin-bottom: 6px;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 13px;
 }
 

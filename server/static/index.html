@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=20" />
+    <link rel="stylesheet" href="/static/styles.css?v=21" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -17,7 +17,7 @@
       </div>
       <form id="loginForm">
         <label>Username <input id="loginName" autocomplete="username" required /></label>
-        <label>Passphrase <input id="loginPassword" type="password" autocomplete="current-password" required /></label>
+        <label>Password <input id="loginPassword" type="password" autocomplete="current-password" required /></label>
         <button type="submit">Log in</button>
       </form>
       <p id="loginError" role="status"></p>
@@ -91,11 +91,11 @@
             <div class="target-grid">
               <div><span>Discharge limit</span><strong id="DCLA">--</strong></div>
               <div><span>Charge limit</span><strong id="CCLA">--</strong></div>
-            </div>
-            <div class="lockout-list">
               <div><span>Voltage Lock</span><strong id="VLCK">--</strong></div>
               <div><span>Current Lock</span><strong id="ICLK">--</strong></div>
-              <div class="measured-temperature"><span>Temperature lock</span><strong id="TLCK">--</strong></div>
+            </div>
+            <div class="lockout-list measured-temperature">
+              <div><span>Temperature lock</span><strong id="TLCK">--</strong></div>
             </div>
           </section>
 
@@ -388,6 +388,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=32"></script>
+    <script src="/static/app.js?v=33"></script>
   </body>
 </html>

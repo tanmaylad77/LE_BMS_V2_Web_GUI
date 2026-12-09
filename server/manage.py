@@ -53,9 +53,9 @@ def main():
             parser.error("Account exists; use passwd or role.")
         if args.action == "passwd" and not any(user["name"] == args.name for user in store.users()):
             parser.error("Unknown account.")
-        password = getpass.getpass("New passphrase (12–128 characters): ")
-        if password != getpass.getpass("Repeat passphrase: "):
-            parser.error("Passphrases differ.")
+        password = getpass.getpass("New password (12–128 characters): ")
+        if password != getpass.getpass("Repeat password: "):
+            parser.error("Passwords differ.")
         store.manage_user(args.name, password=password, role="admin" if args.action == "create-admin" else args.role or ("viewer" if args.action == "create-user" else None), recover=args.action == "passwd")
     elif args.action == "role":
         if not args.role:
