@@ -11,6 +11,21 @@ from .profiles import CENTRAL_V2_PROFILE
 
 LineCallback = Callable[[str], Awaitable[None]]
 StatusCallback = Callable[[bool, str | None], Awaitable[None]]
+MAX_LINE_BYTES = 8192
+READ_CHUNK_BYTES = 1024
+
+
+async def _retain_native(pending: asyncio.Task) -> bool:
+    """Finish native I/O despite repeated cancellation; caller consumes result."""
+    cancelled = False
+    while not pending.done():
+        try:
+            await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception:
+            break
+    return cancelled
 
 
 @dataclass(frozen=True)
@@ -18,11 +33,16 @@ class SerialPortInfo:
     device: str
     description: str
     hwid: str
+    vid: int | None = None
+    pid: int | None = None
+    serial_number: str | None = None
+    location: str | None = None
 
 
 def list_serial_ports() -> list[SerialPortInfo]:
     return [
-        SerialPortInfo(device=port.device, description=port.description, hwid=port.hwid)
+        SerialPortInfo(device=port.device, description=port.description, hwid=port.hwid,
+                       vid=port.vid, pid=port.pid, serial_number=port.serial_number, location=port.location)
         for port in serial.tools.list_ports.comports()
     ]
 
@@ -37,11 +57,14 @@ class SerialTransport:
         self.on_line = on_line
         self.on_status = on_status
         self.baudrate = baudrate
+        self.resolve_port: Callable[[], str] | None = None
         self.port: str | None = None
         self._serial: serial.Serial | None = None
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._write_lock = asyncio.Lock()
+        self._receive_buffer = bytearray()
+        self._discard_until_newline = False
 
     @property
     def connected(self) -> bool:
@@ -65,26 +88,45 @@ class SerialTransport:
         await self._close_serial()
         await self.on_status(False, None)
 
+    def stop_reconnecting(self) -> None:
+        """Stop the read/reopen loop without closing a port owned by an OS write."""
+        self._stop_event.set()
+
     async def write(self, data: bytes) -> None:
         async with self._write_lock:
-            if not self.connected or self._serial is None:
+            if self._stop_event.is_set() or not self.connected or self._serial is None:
                 raise RuntimeError("Serial port is not connected.")
-            await asyncio.to_thread(self._serial.write, data)
-            await asyncio.to_thread(self._serial.flush)
+            serial_obj = self._serial
+            def handoff():
+                written = serial_obj.write(data)
+                if written != len(data):
+                    raise RuntimeError("Partial serial write; command outcome unknown.")
+                serial_obj.flush()
+            pending = asyncio.create_task(asyncio.to_thread(handoff))
+            # Repeated cancellation (deadline, then service shutdown) must not
+            # cancel the retained task or release ownership of its OS I/O.
+            cancelled = await _retain_native(pending)
+            if cancelled:
+                if not pending.cancelled():
+                    pending.exception()  # Consume any handoff error; outcome is unknown.
+                raise asyncio.CancelledError
+            pending.result()
 
     async def _reader_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
                 if self._serial is None or not self._serial.is_open:
                     await self._open_serial()
+                    if self._stop_event.is_set():
+                        await self._close_serial()
+                        break
                     await self.on_status(True, None)
 
-                line = await asyncio.to_thread(self._serial.readline)
-                if not line:
+                chunk = await asyncio.to_thread(self._serial.read, READ_CHUNK_BYTES)
+                if not chunk:
                     continue
-                decoded = line.decode("utf-8", errors="replace").strip()
-                if decoded:
-                    await self.on_line(decoded)
+                for line in self._feed_read_data(chunk):
+                    await self.on_line(line)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -92,19 +134,69 @@ class SerialTransport:
                 await self.on_status(False, str(exc))
                 await asyncio.sleep(1.0)
 
+    def _feed_read_data(self, chunk: bytes) -> list[str]:
+        """Timeouts delimit reads, never protocol lines. Resync oversized lines at LF."""
+        lines = []
+        parts = chunk.split(b"\n")
+        for index, part in enumerate(parts):
+            complete = index < len(parts) - 1
+            if self._discard_until_newline:
+                if complete:
+                    self._discard_until_newline = False
+                continue
+            if len(self._receive_buffer) + len(part) > MAX_LINE_BYTES:
+                self._receive_buffer.clear()
+                self._discard_until_newline = not complete
+                lines.append(f"WARN Serial line exceeded {MAX_LINE_BYTES} bytes; discarded.")
+                continue
+            self._receive_buffer.extend(part)
+            if complete:
+                decoded = self._receive_buffer.decode("utf-8", errors="replace").strip()
+                self._receive_buffer.clear()
+                if decoded:
+                    lines.append(decoded)
+        return lines
+
+    def _reset_receive_buffer(self) -> None:
+        self._receive_buffer.clear()
+        self._discard_until_newline = False
+
     async def _open_serial(self) -> None:
-        if not self.port:
+        self._reset_receive_buffer()
+        if not self.port and self.resolve_port is None:
             raise RuntimeError("No serial port selected.")
-        self._serial = await asyncio.to_thread(
-            serial.Serial,
-            self.port,
-            self.baudrate,
-            timeout=0.2,
-            write_timeout=0.5,
-        )
+        async with self._write_lock:
+            if self.resolve_port is not None:
+                self.port = await asyncio.to_thread(self.resolve_port)
+            if self._stop_event.is_set():
+                return
+            pending = asyncio.create_task(asyncio.to_thread(
+                serial.Serial, self.port, self.baudrate, timeout=0.2, write_timeout=0.5,
+            ))
+            cancelled = await _retain_native(pending)
+            # Retain the resulting handle for disconnect cleanup before re-raising.
+            # A cancelled to_thread await must never lose an opened native handle.
+            try:
+                self._serial = pending.result()
+            except Exception:
+                if cancelled:
+                    raise asyncio.CancelledError
+                raise
+            if cancelled:
+                raise asyncio.CancelledError
+            if self.resolve_port is not None and await asyncio.to_thread(self.resolve_port) != self.port:
+                raise RuntimeError("USB identity changed during native open; controller verification blocked.")
 
     async def _close_serial(self) -> None:
-        serial_obj = self._serial
-        self._serial = None
-        if serial_obj and serial_obj.is_open:
-            await asyncio.to_thread(serial_obj.close)
+        async with self._write_lock:
+            self._reset_receive_buffer()
+            serial_obj = self._serial
+            if serial_obj and serial_obj.is_open:
+                pending = asyncio.create_task(asyncio.to_thread(serial_obj.close))
+                cancelled = await _retain_native(pending)
+                pending.result()
+                self._serial = None
+                if cancelled:
+                    raise asyncio.CancelledError
+            else:
+                self._serial = None

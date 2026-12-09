@@ -11,12 +11,63 @@ class FirmwareProfile:
     shunt_count: int
     telemetry_keys: tuple[str, ...]
     allowed_commands: tuple[str, ...]
+    victron_temperature_default_c: int | None = None
+    experimental: bool = False
+    direction_supported: bool = False
+    pack_config_supported: bool = False
+    source_status_supported: bool = False
+    capture_supported: bool = True
+    rtc_supported: bool = True
+    temperature_source: str = "b_nodes"
+    current_source: str = "cumulative_nodes"
+
+    @property
+    def reconcile_keys(self) -> tuple[str, ...]:
+        return (*(("BCAP", "BORD") if self.capture_supported else ()), "CAPA", "PSOC", "RCAP", *(("RTCS",) if self.rtc_supported else ()), *(("SOUR",) if self.source_status_supported else ()), *(("SDIR",) if self.direction_supported else ()), *(("PCFG",) if self.pack_config_supported else ()))
+
+    @property
+    def poll_keys(self) -> tuple[str, ...]:
+        return ("BCAP", "BORD", "BDBG") if self.capture_supported else ()
+
+    def supports_command(self, command: str) -> bool:
+        key = command[4:].split("=", 1)[0]
+        if key in {"BCAP", "BORD", "BDBG", "BCLR"} and not self.capture_supported:
+            return False
+        if key == "SDIR":
+            return self.direction_supported
+        if key == "PCFG":
+            return self.pack_config_supported
+        if key == "SOUR":
+            return self.source_status_supported and command == "GET+SOUR"
+        if key in {"RTCT", "RTCS"} and not self.rtc_supported:
+            return False
+        return key in {"RTCT", "RTCS"} and self.rtc_supported and command.startswith("GET+") or command in self.allowed_commands or key in {"CAPA", "PSOC"} and command.startswith("SET+") or key == "RTCT" and self.rtc_supported and command.startswith("SET+")
+
+    def matches_source(self, source) -> bool:
+        raw = self.current_source == "legacy_raw_host"
+        expected = {"profile":"v1" if raw else "v2", "voltage":"bq76972" if raw else "b_nodes",
+                    "current":"legacy_raw" if raw else "cumulative", "temperature":self.temperature_source,
+                    "rtc":"ds3231" if self.rtc_supported else "unsupported"}
+        return isinstance(source, dict) and all(source.get(key) == value for key,value in expected.items()) and source.get("soc") in ({"untrusted","runtime_estimate"} if raw else {"untrusted","cumulative"})
+
+    def features(self) -> dict[str, object]:
+        return {"victron_temperature_default_c": self.victron_temperature_default_c, "experimental": self.experimental, "capture": self.capture_supported, "rtc": self.rtc_supported,
+                "temperature_source": self.temperature_source, "current_source": self.current_source,
+                "reconcile_keys": list(self.reconcile_keys), "source_status": self.source_status_supported, "direction": self.direction_supported, "pack_config": self.pack_config_supported}
 
 
 CENTRAL_V2_TELEMETRY_KEYS = (
+    "RTCT",
+    "RTCS",
     "BOOT",
     "INFO",
     "ISHN",
+    "CFRESH",
+    "IINS",
+    "IFRESH",
+    "VFRESH",
+    "CDBG",
+    "CAPA",
     "VPCK",
     "IPCK",
     "WPCK",
@@ -47,6 +98,12 @@ CENTRAL_V2_TELEMETRY_KEYS = (
 
 
 CENTRAL_V2_ALLOWED_COMMANDS = (
+    "GET+RTCT",
+    "GET+RTCS",
+    "GET+CAPA",
+    "GET+PSOC",
+    "GET+RCAP",
+    "GET+CDBG",
     "SET+BCAP=1",
     "SET+BCAP=0",
     "SET+BCLR=1",
@@ -64,3 +121,21 @@ CENTRAL_V2_PROFILE = FirmwareProfile(
     telemetry_keys=CENTRAL_V2_TELEMETRY_KEYS,
     allowed_commands=CENTRAL_V2_ALLOWED_COMMANDS,
 )
+
+# Explicit supported V1 model: no generic prefix/model fallback.
+CENTRAL_V1_PROFILE = FirmwareProfile(
+    name="LE_BMS_A_V1_Central", baudrate=115200, cell_count=16, shunt_count=8,
+    telemetry_keys=tuple(key for key in CENTRAL_V2_TELEMETRY_KEYS if key not in {"RTCT", "RTCS", "TEMP", "TCHT", "TCLT", "TCHN", "TCLN", "BCAP", "BORD", "BDBG"}) + ("SOUR",),
+    allowed_commands=("GET+CAPA", "GET+PSOC", "GET+RCAP", "GET+SOUR"),
+    capture_supported=False, rtc_supported=False, temperature_source="external", current_source="legacy_raw_host",
+    source_status_supported=True,
+)
+
+
+def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
+    from dataclasses import replace
+    if model == CENTRAL_V2_PROFILE.name:
+        return replace(CENTRAL_V2_PROFILE, source_status_supported="source_status" in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
+    if model == CENTRAL_V1_PROFILE.name and {"source_status", "voltage_bmic", "current_legacy", "temperature_external"}.issubset(caps):
+        return replace(CENTRAL_V1_PROFILE, victron_temperature_default_c=10 if "victron_temp_default_10c" in caps else None, experimental="experimental" in caps, rtc_supported="txn_rtct" in caps and "rtc_unsupported" not in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
+    return None

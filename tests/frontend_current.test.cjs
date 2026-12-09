@@ -1,0 +1,723 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+
+function dashboard() {
+  const elements = new Map();
+  const element = () => ({
+    children: [], textContent: '', value: '', handlers: {},
+    set innerHTML(value) { this.children = []; this.html = value; },
+    get innerHTML() { return this.html || ''; },
+    addEventListener(name, handler) { this.handlers[name] = handler; },
+    style: { setProperty(key, value) { this[key] = value; } },
+    appendChild(child) { this.children.push(child); },
+    replaceChildren() { this.children = []; },
+  });
+  const charts = [];
+  const context = vm.createContext({
+    localStorage: { getItem: () => null },
+    setTimeout: () => 1, clearTimeout: () => {},
+    document: {
+      getElementById(id) {
+        if (!elements.has(id)) elements.set(id, element());
+        return elements.get(id);
+      },
+      createElement: element,
+      querySelectorAll: () => [],
+    },
+    charts,
+  });
+  const source = fs.readFileSync(path.join(__dirname, '../server/static/app.js'), 'utf8');
+  // Boot is covered by the coordinator's browser check; run the actual render functions here.
+  vm.runInContext(source.slice(0, source.lastIndexOf('boot().catch')), context);
+  vm.runInContext(`
+    realDrawBarChart = drawBarChart;
+    drawBarChart = (canvas, values, options) => charts.push({values, options});
+    markVoltageFreshness = () => {};
+    markHeatmapFreshness = () => {};
+    drawHeatmap = () => {};
+  `, context);
+  const run = (snapshot, code = 'render(snapshot)') => {
+    context.snapshot = snapshot;
+    vm.runInContext(code, context);
+  };
+  return { context, run, elements, charts };
+}
+
+function snapshot() {
+  const at = new Date().toISOString();
+  return {
+    connection: { connected: true },
+    telemetry: { ISHN: [0, -1.23], IINS: [0, -1.25] },
+    updated_at: { ISHN: at, CFRESH: at, IINS: at, IFRESH: at },
+    derived: { shunts: [
+      { cumulative_amps: 0, cumulative_fresh: true, instant_amps: 0, instant_fresh: true },
+      { cumulative_amps: -1.23, cumulative_fresh: true, instant_amps: -1.25, instant_fresh: true },
+    ] },
+  };
+}
+
+function currentChart(view) {
+  return view.charts.findLast((chart) => chart.options.firstIndex === 0);
+}
+
+function cell(view, row, column) {
+  return view.elements.get('shuntReadings').children[row].children[column].textContent;
+}
+
+test('fresh signed and zero readings render consistently; absent shunts stay unavailable', () => {
+  const view = dashboard();
+  view.run(snapshot());
+  assert.deepEqual(Array.from(currentChart(view).values), [0, -1.23, null, null, null, null, null, null]);
+  assert.equal(cell(view, 0, 1), '0.000 A · fresh');
+  assert.equal(cell(view, 1, 1), '-1.230 A · fresh');
+  assert.equal(cell(view, 1, 2), '-1.250 A · fresh');
+  assert.equal(cell(view, 7, 1), 'Stale / unavailable');
+});
+
+test('fresh instantaneous frames do not restore stale cumulative current', () => {
+  const view = dashboard();
+  const data = snapshot();
+  data.derived.shunts[1].cumulative_fresh = false;
+  view.run(data);
+  assert.equal(currentChart(view).values[1], null);
+  assert.equal(cell(view, 1, 1), 'Stale / unavailable');
+  assert.equal(cell(view, 1, 2), '-1.250 A · fresh');
+});
+
+test('receipt timeout holds chart and table honestly; disconnect clears both', () => {
+  for (const expiredKey of ['ISHN', 'CFRESH', 'IINS', 'IFRESH', 'disconnect']) {
+    const view = dashboard();
+    const data = snapshot();
+    view.run(data);
+    if (expiredKey === 'disconnect') data.connection.connected = false;
+    else data.updated_at[expiredKey] = new Date(Date.now() - 3000).toISOString();
+    view.run(data, 'refreshAgeChips()');
+    const cumulativeStale = ['ISHN', 'CFRESH'].includes(expiredKey);
+    const instantStale = ['IINS', 'IFRESH'].includes(expiredKey);
+    assert.equal(currentChart(view).values[1], expiredKey === 'disconnect' ? null : -1.23);
+    assert.equal(vm.runInContext('currentReadings(state.latest)[1].cumulative', view.context), cumulativeStale || expiredKey === 'disconnect' ? null : -1.23);
+    if (expiredKey === 'disconnect') {
+      assert.equal(cell(view, 1, 1), 'Stale / unavailable');
+      assert.equal(cell(view, 1, 2), 'Stale / unavailable');
+    } else {
+      assert.match(cell(view, 1, 1), cumulativeStale ? /held/ : /fresh/);
+      assert.match(cell(view, 1, 2), instantStale ? /held/ : /fresh/);
+    }
+  }
+});
+
+test('malformed telemetry cannot crash rendering or claim freshness/trust', () => {
+  const view = dashboard();
+  const data = snapshot();
+  data.telemetry = { ISHN: true, IINS: 'bad', TEMP: 'bad', PSOC: NaN, ICLK: null, SVAL: null };
+  data.updated_at.CFRESH = 'bad date';
+  data.derived.shunts[0] = { cumulative_amps: Infinity, cumulative_fresh: true, instant_amps: 'oops', instant_fresh: true };
+  data.derived.shunts[1].instant_fresh = '1';
+  view.run(data);
+  assert.equal(currentChart(view).values[0], null);
+  assert.equal(cell(view, 0, 2), 'Stale / unavailable');
+  assert.equal(cell(view, 1, 2), 'Stale / unavailable');
+  assert.equal(view.elements.get('ICLK').style.color, 'var(--muted)');
+  assert.equal(view.elements.get('svalChip').textContent, '--');
+  assert.equal(view.elements.get('socRing').style['--soc-angle'], '0deg');
+  data.derived.shunts = 'bad';
+  view.run(data);
+  assert.equal(cell(view, 0, 1), 'Stale / unavailable');
+});
+
+test('missing or future receipt timestamps do not imply fresh readings', () => {
+  const view = dashboard();
+  for (const at of [undefined, 'invalid', new Date(Date.now() + 60000).toISOString()]) {
+    const data = snapshot();
+    data.updated_at.ISHN = at;
+    view.run(data);
+    assert.equal(currentChart(view).values[1], null);
+    assert.equal(cell(view, 1, 1), 'Stale / unavailable');
+  }
+});
+
+test('absent cells and firmware temperature placeholders are unavailable', () => {
+  const view = dashboard(), data = snapshot();
+  Object.assign(data.telemetry, {VCLV:0, VCHV:0, VCLN:0, VCHN:0, TCLT:0, TCHT:0, TCLN:0, TCHN:0});
+  data.derived.cells = Array.from({length:16}, (_, index) => ({index:index+1, millivolts:0, stale:true}));
+  data.updated_at.VCEL = new Date().toISOString();
+  view.run(data);
+  for (const id of ['VCLV', 'VCHV', 'TCLT', 'TCHT']) assert.equal(view.elements.get(id).textContent, 'Unavailable');
+  for (const id of ['VCLN', 'VCHN', 'TCLN', 'TCHN']) assert.equal(view.elements.get(id).textContent, '--');
+  assert.equal(view.elements.get('voltageAge').textContent, 'No valid cells');
+  view.run(data, 'refreshAgeChips()');
+  assert.equal(view.elements.get('voltageAge').textContent, 'No valid cells');
+});
+
+test('disconnect remains usable under quarantine and shows backend progress truthfully', async () => {
+  const view=dashboard(), data=snapshot();
+  data.command_control={server_polling:true, writes_paused:true};
+  view.run(data);
+  vm.runInContext('state.auth={authenticated:true, role:"operator"}; applyPermissions()',view.context);
+  assert.equal(view.elements.get('disconnect').disabled,false);
+  const closing={...data, connection:{connected:true, disconnecting:true}};
+  view.context.mockRequest=async () => closing;
+  vm.runInContext('api=(route, options)=>mockRequest(route,options)',view.context);
+  await vm.runInContext('changeSerialConnection("disconnect")',view.context);
+  assert.match(view.elements.get('connectionBadge').textContent,/Disconnecting/);
+  assert.equal(vm.runInContext('state.connectionBusy',view.context),false);
+  assert.equal(view.elements.get('disconnect').disabled,false);
+  view.run({...data, connection:{connected:false, disconnecting:false}});
+  assert.equal(view.elements.get('connectionBadge').textContent,'Disconnected');
+  assert.equal(vm.runInContext('state.bnode.disconnecting',view.context),false);
+});
+
+test('disconnect errors reset local flags and survive subsequent telemetry renders', async () => {
+  const view=dashboard(), data=snapshot();
+  data.command_control={server_polling:true, writes_paused:true};
+  view.run(data);
+  vm.runInContext('state.auth={authenticated:true,role:"operator"}',view.context);
+  view.context.mockRequest=async route => {
+    if (route==='/api/disconnect') throw new Error('simulated network failure');
+    return data;
+  };
+  vm.runInContext('api=(route,options)=>mockRequest(route,options)',view.context);
+  await vm.runInContext('changeSerialConnection("disconnect")',view.context);
+  assert.equal(vm.runInContext('state.bnode.disconnecting',view.context),false);
+  assert.equal(vm.runInContext('state.bnode.enabled',view.context),true);
+  assert.equal(vm.runInContext('state.connectionBusy',view.context),false);
+  assert.equal(view.elements.get('disconnect').disabled,false);
+  assert.match(view.elements.get('portStatus').textContent,/Disconnect failed: simulated network failure/);
+  view.run(data);
+  assert.match(view.elements.get('portStatus').textContent,/Disconnect failed/);
+  assert.match(view.elements.get('connectionBadge').textContent,/Port open/);
+});
+
+test('delayed Disconnect HTTP acknowledgement cannot undo final WebSocket state', async () => {
+  const view=dashboard(), data=snapshot();
+  data.connection={connected:false, disconnecting:false};
+  data.command_control={server_polling:true};
+  view.run(data);
+  view.context.document.querySelectorAll = selector => selector.includes('#connect,') ? [view.context.document.getElementById('connect')] : [];
+  vm.runInContext('state.auth={authenticated:true, role:"admin", csrf:"nonce"}',view.context);
+  let respond;
+  const intermediate={...data, connection:{connected:false, disconnecting:true}};
+  const final={...data, connection:{connected:false, disconnecting:false}};
+  const calls=[];
+  view.context.fetch=async route => {
+    calls.push(route);
+    if (route==='/api/disconnect') return new Promise(resolve => {respond=resolve;});
+    return {ok:true, json:async()=>final};
+  };
+  const request=vm.runInContext('changeSerialConnection("disconnect")',view.context);
+  view.context.final=final;
+  vm.runInContext('receiveSnapshot(final)',view.context);
+  assert.equal(view.elements.get('connectionBadge').textContent,'Disconnected');
+  respond({ok:true, json:async()=>intermediate});
+  await request;
+  assert.deepEqual(calls,['/api/disconnect','/api/state']);
+  assert.equal(view.elements.get('connectionBadge').textContent,'Disconnected');
+  assert.equal(view.elements.get('connect').disabled,false);
+  assert.equal(vm.runInContext('state.bnode.disconnecting',view.context),false);
+});
+
+test('older HTTP state refresh cannot replace a newer WebSocket connection snapshot', async () => {
+  const view=dashboard(), data=snapshot();
+  data.command_control={server_polling:true};
+  view.run(data);
+  let respond;
+  view.context.fetch=async () => new Promise(resolve=>{respond=resolve;});
+  const request=vm.runInContext('api("/api/state")',view.context);
+  const final={...data, connection:{connected:false, disconnecting:false}};
+  view.context.final=final;
+  vm.runInContext('receiveSnapshot(final)',view.context);
+  respond({ok:true, json:async()=>({...data, connection:{connected:true, disconnecting:true}})});
+  view.context.late=await request;
+  vm.runInContext('render(late)',view.context);
+  assert.equal(view.elements.get('connectionBadge').textContent,'Disconnected');
+  assert.equal(vm.runInContext('state.latest.connection.disconnecting',view.context),false);
+});
+
+test('late HTTP 401 cannot clear a replacement login', async () => {
+  const view = dashboard();
+  let finish;
+  view.context.fetch = () => new Promise(resolve => { finish = resolve; });
+  vm.runInContext('state.auth = {authenticated:true, role:"admin", username:"old"}; state.sessionEpoch = 1', view.context);
+  const pending = vm.runInContext('api("/api/state")', view.context);
+  vm.runInContext('state.sessionEpoch = 2; state.auth.username = "new"', view.context);
+  finish({ok:false, status:401, json:async () => ({detail:'Expired'})});
+  await assert.rejects(pending, /Session changed/);
+  assert.equal(vm.runInContext('state.auth.username', view.context), 'new');
+});
+
+test('partial RTC and capture renders preserve quarantine and viewer permissions', () => {
+  for (const role of ['viewer', 'operator']) {
+    const view = dashboard();
+    const start = {dataset:{action:'start_capture'}};
+    view.context.document.querySelectorAll = selector => selector.includes('data-action') ? [start] : [];
+    const data = snapshot();
+    const at = new Date().toISOString();
+    data.command_control = {writes_paused:true, server_polling:true};
+    data.updated_at.BCAP = at;
+    data.derived.b_node = {capture:{active:false, live_count:16, status_at:at}};
+    vm.runInContext(`state.auth = {authenticated:true, role:${JSON.stringify(role)}}`, view.context);
+    view.run(data, 'render(snapshot); renderRtc(snapshot); renderBNode(snapshot.derived.b_node, snapshot)');
+    assert.equal(view.elements.get('setRtc').disabled, true);
+    assert.equal(start.disabled, true);
+  }
+});
+
+test('capture Start requires status from the current connection', () => {
+  const view = dashboard();
+  const start = {dataset:{action:'start_capture'}};
+  view.context.document.querySelectorAll = selector => selector.includes('data-action') ? [start] : [];
+  const data = snapshot();
+  data.command_control = {server_polling:true};
+  data.connection.last_connected_at = new Date().toISOString();
+  const old = new Date(Date.now()-1000).toISOString();
+  data.updated_at.BCAP = old;
+  data.derived.b_node = {capture:{active:false, live_count:16, status_at:old}};
+  vm.runInContext('state.auth = {authenticated:true, role:"operator"}', view.context);
+  view.run(data);
+  assert.equal(start.disabled, true);
+});
+
+test('late command feedback cannot appear in a replacement session', async () => {
+  const view = dashboard();
+  let finish;
+  view.context.fetch = () => new Promise(resolve => { finish = resolve; });
+  vm.runInContext('state.auth = {authenticated:true}; state.sessionEpoch = 1', view.context);
+  const pending = vm.runInContext('sendCurrentCommand("GET+CAPA")', view.context);
+  vm.runInContext('state.sessionEpoch = 2', view.context);
+  view.elements.get('currentControlError').textContent = 'new account feedback';
+  finish({ok:true, json:async () => ({sent:true})});
+  await pending;
+  assert.equal(view.elements.get('currentControlError').textContent, 'new account feedback');
+});
+
+test('logout releases old busy flags and queues', () => {
+  const view = dashboard();
+  vm.runInContext('state.rtc.busy = true; state.bnode.actionBusy = true; state.bnode.inFlight = true; clearAccount()', view.context);
+  assert.equal(vm.runInContext('state.rtc.busy || state.bnode.actionBusy || state.bnode.inFlight', view.context), false);
+});
+
+function bindings(view) {
+  view.context.setInterval = () => 1;
+  vm.runInContext('applyTheme = () => {}; setupPageNavigation = () => {}; setupHeatmapInteraction = () => {}', view.context);
+}
+
+test('startup authentication failure leaves login and logout handlers bound', async () => {
+  const view = dashboard(); bindings(view);
+  view.context.fetch = async () => { throw new Error('network unavailable'); };
+  await vm.runInContext('boot()', view.context);
+  assert.equal(typeof view.elements.get('loginForm').handlers.submit, 'function');
+  assert.equal(typeof view.elements.get('logout').handlers.click, 'function');
+  assert.match(view.elements.get('loginError').textContent, /Startup failed/);
+});
+
+test('startup state and scan failures leave Viewer restricted and logout usable', async () => {
+  const view = dashboard(); bindings(view);
+  view.context.WebSocket = class { close() {} };
+  view.context.fetch = async route => {
+    if (route === '/api/auth') return {ok:true, json:async () => ({authenticated:true, username:'viewer', role:'viewer'})};
+    throw new Error('network unavailable');
+  };
+  await vm.runInContext('boot()', view.context);
+  assert.equal(view.elements.get('setRtc').disabled, true);
+  assert.equal(typeof view.elements.get('logout').handlers.click, 'function');
+  assert.match(view.elements.get('portStatus').textContent, /State refresh failed.*Port scan failed/);
+});
+
+test('port scan errors survive snapshots and concurrent scans coalesce', async () => {
+  const view = dashboard();
+  let finish, calls = 0;
+  view.context.fetch = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+  view.run(snapshot());
+  const pending = vm.runInContext('refreshPorts()', view.context);
+  await vm.runInContext('refreshPorts()', view.context);
+  assert.equal(calls, 1);
+  finish({ok:false, status:500, json:async () => ({detail:'scan failed'})});
+  await pending;
+  view.run(snapshot());
+  assert.match(view.elements.get('portStatus').textContent, /Port scan failed: scan failed/);
+  assert.equal(view.elements.get('refreshPorts').disabled, false);
+});
+
+test('port selector follows actual initial connection, preserves edits and has an explicit disconnected choice', async () => {
+  const view = dashboard();
+  view.context.fetch = async () => ({ok:true, json:async () => ({ports:[{device:'/fake/debug'},{device:'/fake/central'}]})});
+  const data = snapshot(); data.connection.port = '/fake/central'; data.command_control = {server_polling:true};
+  view.run(data);
+  await vm.runInContext('refreshPorts()', view.context);
+  assert.equal(view.elements.get('portSelect').value, '/fake/central');
+  vm.runInContext('state.portEdited = true; $("portSelect").value = "/fake/debug"', view.context);
+  view.run(data);
+  assert.equal(view.elements.get('portSelect').value, '/fake/debug');
+  vm.runInContext('state.portEdited = false; $("portSelect").value = ""', view.context);
+  data.connection.connected = false; view.run(data);
+  await vm.runInContext('refreshPorts()', view.context);
+  assert.equal(view.elements.get('portSelect').value, '');
+});
+
+test('selecting a port clears a previous manual override', async () => {
+  const view = dashboard(); bindings(view);
+  view.context.fetch = async () => ({ok:true, json:async () => ({authenticated:false})});
+  await vm.runInContext('boot()', view.context);
+  view.elements.get('manualPort').value = '/fake/old';
+  view.elements.get('portSelect').value = '/fake/new';
+  view.elements.get('portSelect').handlers.change();
+  assert.equal(vm.runInContext('selectedPort()', view.context), '/fake/new');
+});
+
+test('Clear log keeps old rows hidden on updates and ring rollover, retaining new rows', () => {
+  const view = dashboard();
+  const old = [0,1,2].map(i => ({at:`2026-10-09T12:00:0${i}Z`, line:`old ${i}`}));
+  const data = snapshot(); data.raw_log = old; data.command_control = {server_polling:true};
+  view.run(data, 'receiveSnapshot(snapshot); clearLogView()');
+  assert.equal(view.elements.get('rawLog').children.length, 0);
+  view.run(data, 'receiveSnapshot(snapshot)');
+  assert.equal(view.elements.get('rawLog').children.length, 0);
+  const added = {at:'2026-10-09T12:00:03Z', line:'new'};
+  data.raw_log = [...old.slice(1), added];
+  view.run(data, 'receiveSnapshot(snapshot)');
+  assert.equal(view.elements.get('rawLog').children.length, 1);
+  assert.match(view.elements.get('rawLog').children[0].innerHTML, /new/);
+  data.raw_log = [added]; view.run(data, 'receiveSnapshot(snapshot)');
+  assert.equal(view.elements.get('rawLog').children.length, 1);
+});
+
+test('old RTC and capture completions cannot clear a new session action or feedback', async () => {
+  for (const action of ['requestRtc("read")', 'sendBNodeAction("clear_order")']) {
+    const view = dashboard();
+    const data = snapshot(); data.command_control = {server_polling:true};
+    view.run(data);
+    let finish;
+    view.context.mock = () => new Promise(resolve => { finish = resolve; });
+    vm.runInContext('api = () => mock()', view.context);
+    const pending = vm.runInContext(action, view.context);
+    await new Promise(resolve => setImmediate(resolve));
+    vm.runInContext('clearAccount(); state.auth = {authenticated:true, role:"operator"}', view.context);
+    view.run(data);
+    vm.runInContext('state.rtc.busy = true; state.bnode.actionBusy = true; state.rtc.message = "new request"; $("captureMessage").textContent = "new request"', view.context);
+    finish({operation:{detail:'old success'}});
+    await pending;
+    assert.equal(vm.runInContext('state.rtc.busy && state.bnode.actionBusy', view.context), true);
+    assert.equal(vm.runInContext('state.rtc.message', view.context), 'new request');
+    assert.equal(view.elements.get('captureMessage').textContent, 'new request');
+  }
+});
+
+test('raw command completion preserves newly typed text', async () => {
+  const view = dashboard(); bindings(view);
+  view.context.fetch = async () => ({ok:true, json:async () => ({authenticated:false})});
+  await vm.runInContext('boot()', view.context);
+  let finish;
+  view.context.fetch = () => new Promise(resolve => { finish = resolve; });
+  view.context.document.getElementById('commandInput').value = 'GET+CAPA';
+  const pending = view.elements.get('commandForm').handlers.submit({preventDefault(){}});
+  view.elements.get('commandInput').value = 'GET+PSOC';
+  finish({ok:true, json:async () => ({sent:true})}); await pending;
+  assert.equal(view.elements.get('commandInput').value, 'GET+PSOC');
+});
+
+test('recovery requests coalesce and errors persist across telemetry updates', async () => {
+  const view = dashboard(); bindings(view);
+  view.context.fetch = async () => ({ok:true, json:async () => ({authenticated:false})});
+  await vm.runInContext('boot()', view.context);
+  const data = snapshot(); data.command_control = {server_polling:true, writes_paused:true};
+  vm.runInContext('state.auth = {authenticated:true, role:"operator"}', view.context);
+  view.run(data);
+  let finish, calls = 0;
+  view.context.fetch = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+  const pending = view.elements.get('reconcile').handlers.click();
+  await view.elements.get('acknowledge').handlers.click();
+  assert.equal(calls, 1);
+  assert.equal(view.elements.get('acknowledge').disabled, true);
+  finish({ok:false, status:409, json:async () => ({detail:'Wait for current operations.'})}); await pending;
+  view.run(data);
+  assert.equal(view.elements.get('writeStatus').textContent, 'Wait for current operations.');
+  assert.equal(view.elements.get('reconcile').disabled, false);
+});
+
+function clock(view, at) {
+  let now = at;
+  view.context.Date = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
+  return milliseconds => { now += milliseconds; };
+}
+
+test('last good current stays visible as held with increasing age and returns to fresh', () => {
+  const view = dashboard(), data = snapshot();
+  data.command_control = {server_polling:true, generation:1};
+  const advance = clock(view, new Date(data.updated_at.ISHN).getTime());
+  view.run(data);
+  advance(3000); view.run(data, 'refreshAgeChips()');
+  assert.equal(currentChart(view).values[1], -1.23);
+  assert.equal(currentChart(view).options.held[1], true);
+  assert.match(cell(view, 1, 1), /-1.230 A · held · 3s old/);
+  assert.equal(view.elements.get('currentAge').textContent, 'Held · 3s old');
+  assert.equal(vm.runInContext('currentReadings(state.latest)[1].cumulative', view.context), null);
+  advance(4000); view.run(data, 'refreshAgeChips()');
+  assert.match(cell(view, 1, 1), /held · 7s old/);
+  data.updated_at.ISHN = data.updated_at.CFRESH = vm.runInContext('new Date().toISOString()', view.context);
+  data.derived.shunts[1].cumulative_amps = -2;
+  view.run(data);
+  assert.equal(currentChart(view).values[1], -2);
+  assert.equal(currentChart(view).options.held[1], false);
+  assert.equal(cell(view, 1, 1), '-2.000 A · fresh');
+});
+
+test('false flags hold independent last-good streams without caching invalid or unseen values', () => {
+  const view = dashboard(), data = snapshot();
+  data.command_control = {server_polling:true};
+  view.run(data);
+  data.derived.shunts[1].cumulative_fresh = false;
+  data.derived.shunts[1].cumulative_amps = 999;
+  data.derived.shunts[1].instant_amps = 2.5;
+  data.derived.shunts[0].instant_amps = NaN;
+  view.run(data);
+  assert.equal(currentChart(view).values[1], -1.23);
+  assert.match(cell(view, 1, 1), /held/);
+  assert.match(view.elements.get('currentAge').textContent, /^Held · /);
+  assert.doesNotMatch(view.elements.get('currentAge').textContent, /live/);
+  assert.doesNotMatch(cell(view, 1, 1), /live/);
+  assert.equal(cell(view, 1, 2), '2.500 A · fresh');
+  assert.match(cell(view, 0, 2), /0.000 A · held/);
+  assert.equal(cell(view, 7, 1), 'Stale / unavailable');
+  assert.equal(currentChart(view).values[7], null);
+  data.derived.shunts[1].instant_fresh = false;
+  view.run(data);
+  assert.match(cell(view, 1, 2), /2.500 A · held/);
+});
+
+test('held zero is retained and stale snapshots cannot seed an unseen stream', () => {
+  const view = dashboard(), data = snapshot();
+  data.command_control = {server_polling:true};
+  view.run(data);
+  data.derived.shunts[0].cumulative_fresh = false; view.run(data);
+  assert.equal(currentChart(view).values[0], 0);
+  assert.equal(currentChart(view).options.held[0], true);
+  assert.match(cell(view, 0, 1), /0.000 A · held/);
+  const empty = dashboard();
+  data.updated_at.ISHN = new Date(Date.now()-3000).toISOString();
+  empty.run(data);
+  assert.equal(currentChart(empty).values[1], null);
+});
+
+test('held current clears on disconnect, reconnect, BOOT generation and logout', () => {
+  for (const boundary of ['disconnect', 'disconnecting', 'port', 'connected_at', 'generation', 'logout']) {
+    const view = dashboard(), data = snapshot();
+    data.command_control = {server_polling:true, generation:1};
+    data.connection.port = '/fake/a';
+    data.connection.last_connected_at = new Date(Date.now()-10000).toISOString();
+    view.run(data);
+    data.derived.shunts[1].cumulative_fresh = false;
+    if (boundary === 'disconnect') data.connection.connected = false;
+    if (boundary === 'disconnecting') data.connection.disconnecting = true;
+    if (boundary === 'port') data.connection.port = '/fake/b';
+    if (boundary === 'connected_at') data.connection.last_connected_at = new Date().toISOString();
+    if (boundary === 'generation') data.command_control.generation = 2;
+    if (boundary === 'logout') vm.runInContext('clearAccount()', view.context);
+    view.run(data);
+    assert.equal(currentChart(view).values[1], null, boundary);
+    assert.equal(cell(view, 1, 1), 'Stale / unavailable', boundary);
+  }
+});
+
+test('actual chart draws held signed and zero bars muted and labels them held', () => {
+  const view = dashboard();
+  const fills = [], labels = [];
+  const ctx = new Proxy({
+    fillRect(...args) { fills.push({color:this.fillStyle, args}); },
+    fillText(text) { labels.push({color:this.fillStyle, text}); },
+  }, {get: (obj, key) => key in obj ? obj[key] : (() => {})});
+  view.context.canvas = {width:560, height:260, getContext:() => ctx, getBoundingClientRect:() => ({width:560, height:260})};
+  view.context.document.body = {};
+  view.context.getComputedStyle = () => ({getPropertyValue:name => name});
+  vm.runInContext('realDrawBarChart(canvas, [-123.45, 0], {count:2, firstIndex:0, min:-400, max:400, unit:"A", decimals:2, transform:value => value, held:[true,true], xLabel:"Address", yLabel:"Cumulative current"})', view.context);
+  assert.equal(fills.filter(fill => fill.color === '--muted').length, 2);
+  assert.equal(labels.filter(label => label.text === 'held' && label.color === '--muted').length, 2);
+  assert.ok(labels.some(label => label.text === '-123.45'));
+  assert.ok(labels.some(label => label.text === '0.00'));
+});
+
+test('new connection cannot accept previous-connection current even when its flags are true', () => {
+  const view = dashboard(), data = snapshot();
+  data.command_control = {server_polling:true};
+  view.run(data);
+  data.connection.last_connected_at = new Date(Date.now()+100).toISOString();
+  view.run(data);
+  assert.equal(currentChart(view).values[1], null);
+  assert.equal(view.elements.get('currentAge').textContent, 'Unavailable');
+});
+
+test('unverified Central is read-only while Disconnect remains available', () => {
+  const view=dashboard(), data=snapshot();
+  data.connection.verified=false;
+  data.command_control={server_polling:true, verified:false, capabilities:[]};
+  vm.runInContext('state.auth={authenticated:true,role:"operator"}', view.context);
+  view.run(data);
+  assert.equal(view.elements.get('setRtc').disabled,true);
+  assert.equal(view.elements.get('readRtc').disabled,true);
+  assert.equal(view.elements.get('disconnect').disabled,false);
+  assert.match(view.elements.get('connectionBadge').textContent,/Unverified/);
+  assert.match(view.elements.get('writeStatus').textContent,/Passive telemetry only/);
+});
+
+test('verified Central preserves B-node actions while absent RTC capability blocks RTC writes', () => {
+  const view=dashboard(), data=snapshot();
+  const clear={dataset:{action:'clear_order'}};
+  view.context.document.querySelectorAll=selector=>selector.includes('data-action')?[clear]:[];
+  data.connection.verified=true;
+  data.command_control={server_polling:true,verified:true,capabilities:['id_nonce']};
+  vm.runInContext('state.auth={authenticated:true,role:"operator"}',view.context);
+  view.run(data);
+  assert.equal(clear.disabled,false);
+  assert.equal(view.elements.get('setRtc').disabled,true);
+  assert.equal(view.elements.get('readRtc').disabled,false);
+});
+
+test('Info fallback uses verified identity and stays truthful when offline or unverified', () => {
+  const view=dashboard(), data=snapshot();
+  data.connection.verified=true;
+  data.connection.firmware='central_v2_20261011';
+  data.connection.controller_uid='001122aabbcc';
+  data.command_control={server_polling:true,verified:true,capabilities:[]};
+  view.run(data);
+  assert.equal(view.elements.get('infoChip').textContent,'Verified Central · central_v2_20261011 · 001122aabbcc');
+  assert.doesNotMatch(view.elements.get('captureCapability').textContent,/RTC|protocol|transaction/i);
+  data.telemetry.INFO='Controller boot information';view.run(data);
+  assert.equal(view.elements.get('infoChip').textContent,'Controller boot information');
+  data.connection.verified=false;view.run(data);
+  assert.equal(view.elements.get('infoChip').textContent,'Controller unverified · read-only');
+  data.connection.connected=false;view.run(data);
+  assert.equal(view.elements.get('infoChip').textContent,'Disconnected');
+});
+
+function v1Snapshot() {
+  const data=snapshot();
+  data.profile={name:'LE_BMS_A_V1_Central',features:{capture:false,rtc:false,temperature_source:'external',current_source:'legacy_raw_host',source_status:true,reconcile_keys:['CAPA','PSOC','RCAP','SOUR']}};
+  data.command_control={server_polling:true,verified:true,capabilities:['id_nonce','txn_capa','txn_psoc']};
+  data.connection.verified=true;
+  data.telemetry.SOUR={profile:'v1',voltage:'bq76972',current:'legacy_raw',temperature:'external',rtc:'unsupported',soc:'runtime_estimate',commissioned:true,shunt:1,cfresh:true,vfresh:true,settings_fault:false,can2:false};
+  data.updated_at.SOUR=new Date().toISOString();
+  data.derived.shunts=[{address:0,raw_amps:0,raw_fresh:false},{address:1,raw_amps:-1.23,raw_fresh:true}];
+  return data;
+}
+
+test('V1 raw current is labelled honestly, holds through gaps and never borrows instant current', () => {
+  const view=dashboard(), data=v1Snapshot();
+  const advance=clock(view,new Date(data.updated_at.SOUR).getTime());
+  vm.runInContext('state.auth={authenticated:true,role:"operator"}',view.context);
+  view.run(data);
+  assert.equal(currentChart(view).values[1],-1.23);
+  assert.equal(currentChart(view).options.yLabel,'Raw-shunt current');
+  assert.equal(view.elements.get('primaryCurrentHeading').textContent,'Raw-shunt current');
+  assert.equal(view.elements.get('instantCurrentHeading').hidden,true);
+  assert.equal(view.elements.get('externalTemperature').hidden,false);
+  assert.equal(view.elements.get('TCLT').textContent,'External monitoring');
+  assert.equal(view.elements.get('TLCK').textContent,'External monitoring');
+  assert.equal(view.elements.get('readRtc').disabled,true);
+  data.telemetry.SOUR.cfresh=false;
+  data.telemetry.IINS=[0,999];
+  view.run(data);
+  assert.match(cell(view,1,1),/held/);
+  assert.equal(currentChart(view).values[1],-1.23);
+  advance(7000);view.run(data,'refreshAgeChips()');
+  assert.match(view.elements.get('sourceStatus').textContent,/unavailable/);
+  assert.match(cell(view,1,1),/held/);
+});
+
+test('V1 uncommissioned or unknown shunt never appears as healthy zero current', () => {
+  for (const change of [{commissioned:false},{shunt:null},{cfresh:false}]) {
+    const view=dashboard(), data=v1Snapshot();
+    Object.assign(data.telemetry.SOUR,change);
+    view.run(data);
+    assert.equal(currentChart(view).values[1],null);
+    assert.equal(cell(view,1,1),'Stale / unavailable');
+    if (change.commissioned===false) assert.match(view.elements.get('sourceStatus').textContent,/Uncommissioned/);
+  }
+});
+
+test('geometry is firmware-backed, preview is parallel only, and direction never negates twice', () => {
+  const view=dashboard(), data=v1Snapshot();
+  data.profile.features.pack_config=data.profile.features.direction=true;
+  data.command_control.capabilities.push('txn_pcfg','txn_sdir');
+  data.telemetry.PCFG={cell:314,series:16,parallel:6,pack:1884,known:true};
+  data.telemetry.SDIR=1;
+  data.updated_at.PCFG=data.updated_at.SDIR=new Date().toISOString();
+  view.run(data);
+  assert.equal(view.elements.get('packConfiguration').hidden,false);
+  assert.equal(view.elements.get('cellCapacityInput').value,'314');
+  assert.equal(view.elements.get('parallelInput').value,'6');
+  assert.equal(view.elements.get('shuntDirection').value,'1');
+  assert.match(view.elements.get('packCapacityPreview').textContent,/1884 Ah/);
+  assert.equal(currentChart(view).values[1],-1.23);
+  view.elements.get('parallelInput').value='7';
+  vm.runInContext('renderPackPreview()',view.context);
+  assert.match(view.elements.get('packCapacityPreview').textContent,/at most 2000 Ah/);
+  data.command_control.measurement_revision=1;
+  data.derived.shunts[1].raw_fresh=false;view.run(data);
+  assert.equal(currentChart(view).values[1],null);
+});
+
+test('Node-RED example forwards only schema-1 unexpired values and strips original secrets', () => {
+  const source=fs.readFileSync(path.join(__dirname,'../examples/node_red_map.js'),'utf8');
+  const now=Date.now();
+  const data={schema_version:1,observed_at:new Date(now-10).toISOString(),connected_verified:true,current_source:'legacy_raw_host',commissioned:true,
+    current:{value_a:0,quality:'fresh',valid_until:new Date(now+1000).toISOString()},voltage:{value_v:52.8,quality:'fresh',valid_until:new Date(now+1000).toISOString()},soc:{value_percent:50,quality:'runtime_estimate',valid_until:new Date(now+3000).toISOString()}};
+  const run=(integration,statusCode=200)=>vm.runInNewContext(`(function(){${source}})()`,{msg:{statusCode,payload:{derived:{integration}},headers:{Authorization:'private-marker'},cookies:{session:'private-marker'}},env:{get:()=> 'https://ha.example'},node:{error:message=>assert.fail(message)}})[0];
+  const fresh=run(data);
+  assert.equal(fresh[0].payload.state,0);
+  assert.equal(fresh[2].payload.state,50);
+  assert.equal(fresh[3].payload.state,'runtime_estimate');
+  assert.doesNotMatch(JSON.stringify(fresh),/private-marker|Authorization|cookies/);
+  for (const bad of [{...data,schema_version:2},{...data,connected_verified:false},{...data,observed_at:new Date(now-4000).toISOString()}]) {
+    assert.ok(run(bad).every(message=>message.payload.state==='unavailable'));
+  }
+  assert.equal(run({...data,current:{...data.current,valid_until:new Date(now-1).toISOString()}})[0].payload.state,'unavailable');
+  assert.ok(run(data,401).every(message=>message.payload.state==='unavailable'));
+  const flow=JSON.parse(fs.readFileSync(path.join(__dirname,'../examples/node_red_readonly.json'),'utf8'));
+  assert.ok(flow.every(node=>!node.credentials));
+  assert.equal(flow.find(node=>node.id==='bms-read').authType,'bearer');
+});
+
+test('Victron default is labelled separately from unavailable real temperature channels', () => {
+  const view=dashboard(), data=v1Snapshot();
+  data.profile.features.victron_temperature_default_c=10;
+  view.run(data);
+  assert.match(view.elements.get('victronTemperatureDefault').textContent,/configured default 10 °C/);
+  assert.match(view.elements.get('victronTemperatureDefault').textContent,/not a measured/);
+  assert.equal(view.elements.get('TCHT').textContent,'External monitoring');
+});
+
+test('Node-RED response watchdog starts at deploy and polls do not mask missing responses', () => {
+  const flow=JSON.parse(fs.readFileSync(path.join(__dirname,'../examples/node_red_readonly.json'),'utf8'));
+  const start=flow.find(node=>node.id==='bms-watchdog-start');
+  assert.equal(start.once,true);
+  assert.deepEqual(start.wires,[['bms-watchdog']]);
+  assert.deepEqual(flow.find(node=>node.id==='bms-poll').wires,[['bms-timeout']]);
+  assert.equal(flow.find(node=>node.id==='bms-timeout').rules[0].to,'3000');
+  assert.ok(flow.find(node=>node.id==='bms-read').wires[0].includes('bms-watchdog'));
+});
+
+test('unverified receipts cannot seed held readings after verification', () => {
+  const view=dashboard(), data=snapshot();
+  data.command_control={server_polling:true,verified:false};view.run(data);
+  assert.equal(currentChart(view).values[1],null);
+  data.command_control.verified=true;data.derived.shunts[1].cumulative_fresh=false;view.run(data);
+  assert.equal(currentChart(view).values[1],null);
+});
+
+test('settings fault persists visibly and never labels current fresh or SoC trusted', () => {
+  const view=dashboard(), data=v1Snapshot();
+  data.telemetry.SOUR.settings_fault=true;
+  data.telemetry.SVAL=true;
+  view.run(data);
+  assert.match(view.elements.get('sourceStatus').textContent,/Settings fault/);
+  assert.doesNotMatch(view.elements.get('sourceStatus').textContent,/Commissioned/);
+  assert.match(view.elements.get('svalChip').textContent,/Untrusted/);
+  assert.equal(currentChart(view).values[1],null);
+  view.run(data,'refreshAgeChips()');
+  assert.match(view.elements.get('svalChip').textContent,/Untrusted/);
+});

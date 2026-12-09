@@ -1,22 +1,36 @@
-# LE BMS Central V2 Bring-up Web App
+# LE BMS Central Web Dashboard — V1/V2
 
-Focused local dashboard for `LE_BMS_A_V2_Central` no-BMIC bring-up/configuration. It reads the Central V2 USB serial stream at 115200 baud, parses `OK+KEY=value` telemetry, keeps a reusable Python state model, and serves a browser UI with live updates over WebSocket.
+Local dashboard for explicitly verified Central V1/V2 profiles at 115200 baud. V2 uses B-node voltage/temperature and cumulative-current nodes. Experimental V1 uses onboard BMIC voltage, legacy raw-shunt host integration and external temperature monitoring. Unknown models remain unverified. V1 is not pack-qualified merely because the dashboard can display it.
 
 The existing PyQt GUI is not modified. This app only reuses the useful protocol ideas: serial port scanning, CR/LF command writes, line reads, telemetry parsing, and a current BMS state dictionary.
 
+Documentation: [index](docs/INDEX.md), [access and command handling](docs/ACCESS_AND_COMMANDS.md). Detailed commissioning evidence is retained locally, outside public Git history.
+
 ## Setup
 
-```powershell
-cd C:\Users\Tanmay_CS\Documents\LE_BMS
-python -m venv .venv-web
-.\.venv-web\Scripts\Activate.ps1
+Use Python **3.10 or newer** (validated here with Python 3.12). macOS's system
+Python 3.9 cannot import the serial transport's type aliases.
+
+The repositories are flat siblings under `LE_SOFTWARE`, for example
+`../LE_BMS_A_V2_Central` and `../LE_BMS_CAN_Protocol` from this repository.
+Run these commands from `LE_BMS_V2_Web_GUI`:
+
+```bash
+python3.12 -m venv .venv-web
+source .venv-web/bin/activate
 python -m pip install -r requirements.txt
 ```
 
+The secured single-process backend currently supports Linux/Pi and macOS
+(POSIX file locking). Native Windows startup needs a platform lock implementation.
+A different installed Python version >=3.10 can be substituted. `setup_macos.sh` is a legacy ZIP installer; the checkout
+setup above avoids its old archive and umbrella-directory assumptions.
+
 ## Run
 
-```powershell
-uvicorn server.main:app --reload --host 127.0.0.1 --port 8000
+```bash
+python -m server.manage create-admin owner
+python -m uvicorn server.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
 
 Open:
@@ -25,11 +39,25 @@ Open:
 http://127.0.0.1:8000
 ```
 
-Use the port selector or manual port input. Central V2 has recently appeared as `COM9`, but the app scans available serial ports.
+Log in with the locally created account. Passwords are prompted by the CLI;
+private accounts/sessions/audit live outside this checkout in
+`~/.local/state/le-bms-web`. Viewer access is read-only. Operators and Admins may
+change the serial connection and issue allowlisted commands. See
+[account recovery and TLS LAN deployment](docs/ACCESS_AND_COMMANDS.md).
 
-## Supported Central V2 Commands
+Scan and select the Central USB candidate (303A:1001, unique serial). A path is
+resolved from that stable identity before every open/reconnect. A nonce handshake
+must verify Central before commands or polling are enabled. Unknown ports and
+known bench instruments cannot be selected/probed; legacy/silent candidates stay
+unverified and read-only. Successful selection is stored privately and may resume
+after service restart; Disconnect disables automatic resume. Scan also shows
+read-only USB presence for the bench instruments. See
+[discovery and correlated writes](docs/DISCOVERY_TRANSACTIONS_2026-10-11.md).
 
-The manual command field is intentionally restricted to the B-node ordering commands needed for bring-up:
+## Supported logical Central commands
+
+The manual command field allows B-node ordering and the commissioned capacity/SoC
+commands from the separately maintained Central serial contract:
 
 ```text
 SET+BCAP=1
@@ -38,18 +66,70 @@ SET+BCLR=1
 GET+BCAP
 GET+BORD
 GET+BDBG
+GET+CAPA
+GET+PSOC
+GET+RCAP
+GET+CDBG
+GET+RTCT
+GET+RTCS
+GET+SOUR
+GET+SDIR
+GET+PCFG
+SET+SDIR=<0 normal or 1 reversed>
+SET+PCFG=<cellAh>:16:<parallel>
+SET+RTCT=<UTC Unix seconds>
+SET+CAPA=<1..2000>
+SET+PSOC=<0..10000>
 ```
 
 The command writer appends `\r\n`, matching the firmware serial parser.
+`CAPA` settings are integer Ah. `PSOC` settings are integer hundredths of a
+percent; the dedicated SoC form accepts percent (0..100, step 0.01) and converts
+to the wire units. Invalid ranges, fractional wire values, and embedded commands
+are rejected before serial writes. All commands share one backend broker.
+The action list reports pending, confirmed, rejected or uncertain results;
+transport handoff alone is not success. With negotiated firmware capabilities, RTC/capacity/SoC writes use boot-scoped
+transaction IDs and coherent correlated acknowledgements. Plain periodic values
+cannot complete them. Confirmed capacity/SoC includes immediate verified RAM/NVS
+readback; confirmed RTC includes register/readback verification. Partial or unknown
+outcomes pause SETs until explicit review and acknowledgement; no blind retry
+occurs. B-node commands retain their existing legacy acknowledgements.
+Anchoring SoC sets its trusted state in the controller when actually applied.
+
+## Profile-aware configuration and integration
+
+[The V1 implementation report](docs/V1_GUI_2026-12-09.md) describes negotiated
+features, source quality and host checks. Unsupported V1 RTC/capture operations
+are hidden and rejected; startup/recovery require only supported observations.
+Raw-shunt current is labelled Central host integration, never cumulative-node
+telemetry. Real temperature channels stay unavailable/external. A negotiated
+Victron 10°C default is separately labelled configured/unmeasured.
+
+Pack configuration uses integer cell Ah, 16 series and parallel count; only
+parallel multiplies Ah (314 × 6 = 1884 Ah). Geometry and direction are sent to
+Central through correlated transactions. Successful application clears baselines
+and SoC trust; it does not complete commissioning. Old V2 firmware retains its
+existing controls when new setting capabilities are absent.
+
+Node-RED should stop opening the Central serial port and instead use the
+[authenticated read-only state bridge](docs/NODE_RED_INTEGRATION.md).
+No serial splitter or MQTT service is needed. The example forwards nullable,
+versioned integration data to Home Assistant, not browser-held values.
+
+Bench USB expectations are optional private metadata, not hardcoded identities.
+Create a private JSON mapping of supported instrument names to USB serials and
+load it with `python -m server.manage bench-usb /private/path/bench.json`.
+Unconfigured expectations show **unconfigured**; scans never open instruments.
+Local commissioning evidence is preserved but excluded from public commits.
 
 ## Displayed Telemetry
 
 The parser handles the Central V2 `OK+KEY=value` fields:
 
 ```text
-BOOT INFO ISHN VPCK IPCK WPCK VCLV VCHV VCLN VCHN
+BOOT INFO ISHN CFRESH IINS IFRESH VPCK IPCK WPCK VCLV VCHV VCLN VCHN
 PSOC PSOH RCAP SVAL ICLK TCHT TCLT TCHN TCLN
-DCLA CCLA VLCK TLCK STAT VCEL BCAP BORD BDBG
+DCLA CCLA VLCK TLCK STAT VCEL VFRESH TEMP BCAP BORD BDBG CDBG CAPA RTCT RTCS
 ```
 
 Important scaling:
@@ -60,10 +140,86 @@ Important scaling:
 - `VCLV`, `VCHV`: firmware mV, displayed as V.
 - `VCEL`: shown as 16 raw mV values.
 - `ISHN`: firmware centi-amps, displayed as amps.
+- `IINS`: firmware mA, displayed as amps independently of `ISHN`.
+- `CAPA`: integer Ah; `TEMP`: tenths of a degree C, normalized to C.
+
+The shunt table covers CAN addresses 0..7. `ISHN`/`CFRESH` are the
+cumulative-charge-derived current/freshness used by the controller for SoC and
+current safety. `IINS`/`IFRESH` are display/debug measurements; fresh instant
+current never restores stale cumulative current. The current chart shows the
+same available cumulative readings as the table and labels addresses 0..7.
+Live readings require a connected serial link, the channel's firmware freshness
+flag, and value/flag receipt timestamps no older than two seconds. Live
+availability expires on a periodic redraw even if telemetry stops. The chart and
+table retain previously valid readings as muted **held** values, with their
+receipt ages, until fresh data returns or the connection/session changes. This
+browser display cache never changes controller freshness, SoC or safety inputs,
+and never substitutes instantaneous current for cumulative current. Channels
+without a previously valid reading stay unavailable. The receipt guard supplements
+the controller's freshness timeout; it is not a hardware sampling-age estimate.
+See [the persistent current display review](docs/CURRENT_DISPLAY_2026-10-09.md).
+
+`VFRESH` excludes stale cells from the chart and extrema. Missing, malformed,
+zero, and out-of-range cell values are unavailable. Firmware without `VFRESH`
+can still display valid nonzero `VCEL` values; once the flag is present, an
+invalid or missing flag slot is stale. Malformed current values become
+unavailable, malformed lockout/trust flags show unknown, and raw serial lines
+remain in the log for diagnosis.
+
+`GET+CDBG` produces structured debug text with pipe-separated arrays, including
+`frames`, `accepted`, `rejected`, `session`, `current`, `sessionchg`, `instant`,
+and `instant_frames`, plus scalar counters. The current debug panel displays
+these parsed fields without applying the normalized current-channel scaling.
+
+Temperature packets must contain exactly **384 integer values** (current
+Central layout: 16 node addresses × 24 slots) or **256 integer values** (legacy
+compact layout: 16 × 16). The heatmap displays channels 0..15 of each node;
+the current layout's remaining eight slots per node are not displayed. The
+backend converts tenths of a degree C once; the browser receives degrees C.
+Malformed counts or tokens are logged as warnings and retain the last valid
+temperature array and its original receipt timestamp.
+
+The serial reader buffers byte fragments until LF, including across its 0.2 s
+read timeout. A timeout does not publish an incomplete telemetry line. The
+buffer is cleared on disconnect/reconnect. Lines exceeding 8192 bytes are
+discarded with a warning, and reading resumes after the next LF.
+
+## RTC commissioning and restore status
+
+The RTC panel labels all timestamps **UTC**. `GET+RTCT` returns UTC Unix seconds,
+or `0` for an invalid clock. `GET+RTCS` returns the structured status:
+
+```text
+OK+RTCS=present=1,valid=1,lost=0,reason=ok,saved=<epoch-or-0>,age=<seconds-or--1>,maxage=86400,restore=<reason-token>
+```
+
+The panel shows clock presence/validity/lost-clock state, the last saved SoC
+timestamp, its controller-reported age, maximum restore age, and restore reason.
+It requires both telemetry fields received within six seconds of the current
+serial connection. Stale, disconnected, or malformed data is unavailable;
+missing/lost-clock reasons and `ER+RTCT` errors are visible beside the controls.
+Regular Central telemetry provides these fields every two seconds.
+
+**Set RTC from this computer** explicitly sends `SET+RTCT=<seconds>` using the
+computer's UTC clock. It never runs automatically on connection. Check the
+computer time first. The backend accepts only decimal integer epochs from
+2020-01-01 00:00:00 UTC through 2099-12-31 23:59:59 UTC, rejecting signs,
+fractions, exponents, junk, and embedded commands. Matching periodic RTC
+telemetry never completes the write. Negotiated correlated RTC acknowledgement
+confirms checked clock readback (including requested+1 second), with battery
+retention untested. Missing capability disables the write; uncertain outcomes
+pause further writes for explicit reconciliation.
+**Read RTC status** sends the two read-only queries through the broker.
+
+Setting the RTC does not anchor SoC. Central keeps numeric restored estimates
+but treats clock faults, missing/future timestamps, or saved records older than
+its 24-hour restore policy as untrusted. It does not infer offline current or
+self-discharge. The displayed restore reason comes from Central; the GUI does
+not replace that decision with its own age calculation.
 
 ## B-node Telemetry Formats
 
-Current firmware behavior from `LE_BMS_A_V2_Central\lib\CS_BMS\src\CS_BMS.cpp`:
+Current firmware behavior from `../LE_BMS_A_V2_Central/lib/CS_BMS/src/CS_BMS.cpp`:
 
 ```text
 OK+BCAP=active,captured_count,live_count
@@ -74,6 +230,25 @@ OK+BORD=addr_or_dash,... sixteen entries total
 OK+BDBG=live:addr|addr,temp=n,volt=n,vvalid=n,vunk=n,vinv=n
 ```
 
+Automatic capture polling reads `GET+BCAP`, `GET+BDBG`, and `GET+BORD` through
+one server queue while connected, roughly every three seconds. Browser clients
+consume the shared state; opening more tabs does not add automatic query loops.
+Only Operators/Admins may request additional reads or actions. Reconnect/BOOT
+clears prior telemetry and refreshes current state. Action success comes from the
+broker's command-specific reply matching; snapshots update state without claiming
+causal action success. Status/progress/event responses merge instead of erasing
+active state or counts.
+
+With the updated Central/B contract, Start requires all 16 addresses live and
+idle capture. Reset one node at a time in physical order. Detection waits
+2500 ms of silence; B startup silence is 4000 ms. Wait for the captured count
+to advance after recovery and for all 16 nodes to be live before the next reset.
+The displayed `BORD` is the **saved** order throughout capture. Stop saves only
+after all 16 nodes have been captured and recovered; incomplete, ambiguous, or
+failed persistence preserves the previous map. An ambiguous capture must be
+restarted once all nodes are live. Clear explicitly removes the saved map.
+Temperature columns remain in address order.
+
 ## Backend Layout
 
 ```text
@@ -82,15 +257,46 @@ bms_gui_backend/
   telemetry_parser.py   OK+/ER+/WARN line parser
   state.py              current Central V2 state and derived cell/B-node views
   commands.py           allowed command normalization
+  broker.py             shared queue, reply evidence and quarantine
   profiles.py           Central V2 capability/profile metadata
 server/
-  main.py               FastAPI REST and WebSocket server
+  main.py               authenticated FastAPI REST and WebSocket server
+  security.py           private account/session/audit store
+  manage.py             local account bootstrap and recovery CLI
   static/               plain HTML/CSS/JS dashboard
 ```
 
 ## Quick Checks Without Hardware
 
-```powershell
+With the virtual environment active:
+
+```bash
+python -m pip install pytest httpx
 python -m pytest
 ```
 
+Frontend behavior tests execute the dashboard JavaScript using Node.js >=18.
+Put `node` on PATH or set `NODE_BINARY` to its executable path. Without Node,
+pytest reports that behavior check as skipped. To run it directly:
+
+```bash
+node --test tests/frontend_current.test.cjs
+node --test tests/frontend_temperature.test.cjs
+node --test tests/frontend_rtc.test.cjs
+node --test tests/frontend_security.test.cjs
+node --check server/static/app.js
+```
+
+Checks cover command wire writes and rejection, serial normalization, stale
+cell extrema, malformed telemetry JSON serialization, and chart/table current
+freshness through timeout and disconnect. They use mocked transport and DOM;
+physical serial/CAN hardware requires separate validation. The disconnected
+coordinator browser check and current phase results are recorded in
+[the host Debug review](docs/DEBUG_REVIEW_2026-10-09.md).
+
+POSIX virtual-port regressions use actual pyserial with a 350 ms pause after
+the first 128 of 384 temperature values, plus disconnect/reconnect. Frontend
+tests execute drawing, hover indexing, and update pulses for all 16 columns,
+including 24-slot node blocks with eight reserved zero slots. These establish
+the fragmented-line failure mode and its fix, but do not establish the cause
+of earlier hardware tests without knowing the GUI version and captured traffic.

@@ -36,8 +36,8 @@ def test_b_node_debug():
 
 
 def test_temperature_values_are_degrees_c():
-    parsed = parse_telemetry_line("OK+TEMP=201,205,0,-35")
-    assert parsed.value == [20.1, 20.5, 0.0, -3.5]
+    parsed = parse_telemetry_line("OK+TEMP=" + ",".join(["201", "205", "0", "-35"] + ["0"] * 380))
+    assert parsed.value[:4] == [20.1, 20.5, 0.0, -3.5]
 
 
 def test_state_derives_cells():
@@ -54,7 +54,7 @@ def test_state_derives_cells():
 def test_command_allowlist():
     assert normalize_command(" get+bdbg ").text == "GET+BDBG"
     try:
-        normalize_command("SET+PSOC=10000")
+        normalize_command("SET+PSOC=10001")
     except CommandError:
         pass
     else:

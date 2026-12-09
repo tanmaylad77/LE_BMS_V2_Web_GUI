@@ -1,0 +1,101 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+function dashboard() {
+  const elements = new Map(), controls = [], privateText = [], calls = [], timers = [];
+  const element = () => ({textContent: '', children: [], value: '', disabled: false, style: {},
+    appendChild(child) {this.children.push(child);}, replaceChildren() {this.children = [];}});
+  const context = vm.createContext({localStorage: {getItem: () => null},
+    setTimeout(fn, delay) {timers.push(delay); queueMicrotask(fn); return 1;}, clearTimeout() {},
+    document: {getElementById(id) {if (!elements.has(id)) elements.set(id, element()); return elements.get(id);}, createElement: element,
+      querySelectorAll(selector) {
+        if (selector.includes('canvas')) return [];
+        if (selector.includes('strong')) return privateText;
+        return controls;
+      }},
+    fetch: async (route, options) => {calls.push({route, options}); return context.reply(route, options);},
+  });
+  const source = fs.readFileSync(path.join(__dirname, '../server/static/app.js'), 'utf8');
+  vm.runInContext(source.slice(0, source.lastIndexOf('boot().catch')), context);
+  const run = code => vm.runInContext(code, context);
+  run('state.auth = {authenticated: true, role: "operator", csrf: "nonce"}');
+  return {run, context, elements, controls, privateText, calls, timers};
+}
+const response = (body, status=200) => ({ok: status < 400, status, json: async () => body});
+
+test('actual API sends CSRF and waits for broker terminal result', async () => {
+  const view = dashboard();
+  let polls = 0;
+  view.context.reply = route => response({operation: {id:'one', command:'GET+CAPA', status: route.includes('operations') && ++polls > 1 ? 'confirmed' : 'pending', detail:'Fresh observed state'}});
+  const result = await view.run('api("/api/command", {method:"POST", body:JSON.stringify({command:"GET+CAPA"})})');
+  assert.equal(result.operation.status, 'confirmed');
+  assert.equal(view.calls.length, 3);
+  assert.equal(view.calls[0].options.headers['X-CSRF-Token'], 'nonce');
+  assert.match(view.elements.get('actionResults').children[0].textContent, /confirmed/);
+});
+
+test('uncertain result never becomes browser success', async () => {
+  const view = dashboard();
+  view.context.reply = () => response({operation:{id:'one', command:'SET+PSOC=5000', status:'uncertain', detail:'Periodic telemetry cannot confirm this write'}});
+  await assert.rejects(view.run('api("/api/command", {method:"POST", body:"{}"})'), /uncertain/);
+  assert.match(view.elements.get('actionResults').children[0].textContent, /uncertain/);
+});
+
+test('server polling never starts browser serial queries, including Viewer', () => {
+  const view = dashboard();
+  view.run('state.auth.role="viewer"; syncBNodePolling({connection:{connected:true}, command_control:{server_polling:true}, derived:{b_node:{capture:{}}}})');
+  assert.equal(view.timers.length, 0);
+  assert.equal(view.calls.length, 0);
+  assert.equal(view.run('state.bnode.enabled'), true);
+  view.controls.push({disabled:false, dataset:{}});
+  view.run('applyPermissions()');
+  assert.equal(view.controls[0].disabled, true);
+  assert.equal(view.elements.get('reconcile').hidden, true);
+});
+
+test('logout clears telemetry and cancels queued requests before execution', async () => {
+  const view = dashboard();
+  const privateValue = {textContent:'private battery data'};
+  view.privateText.push(privateValue);
+  view.run('state.bnode.enabled=true; state.latest={telemetry:{CAPA:280}}; state.viewLog=["private"]; state.rtc.pending={}; state.results=[{id:"old"}]');
+  const queued = view.run('enqueueBNodeRequest("/api/command", {command:"SET+CAPA=280"})');
+  view.run('clearAccount("Session expired")');
+  assert.equal(await queued, null);
+  assert.equal(view.calls.length, 0);
+  assert.equal(view.run('state.latest'), null);
+  assert.equal(privateValue.textContent, '');
+  assert.equal(view.elements.get('dashboardApp').hidden, true);
+  assert.equal(view.elements.get('loginPanel').hidden, false);
+});
+
+test('authenticated API expiry clears the dashboard immediately', async () => {
+  const view = dashboard();
+  view.context.reply = () => response({detail:'Login required'}, 401);
+  await assert.rejects(view.run('api("/api/state")'), /Login required/);
+  assert.equal(view.run('state.auth'), null);
+  assert.equal(view.elements.get('dashboardApp').hidden, true);
+});
+
+test('RTC matching snapshots do not override backend uncertainty', () => {
+  const view = dashboard();
+  view.run(`state.bnode.enabled=true; state.rtc.connectionKey='port'; state.rtc.message='uncertain: outcome unknown';
+    state.rtc.pending={kind:'set', epoch:1791230000, at:0, previous:{}};
+    renderRtc({connection:{connected:true, port:'port'}, command_control:{server_polling:true}, telemetry:{RTCT:1791230000}, updated_at:{RTCT:new Date().toISOString()}, derived:{}})`);
+  assert.match(view.elements.get('rtcMessage').textContent, /uncertain/);
+});
+
+test('write controls recover after acknowledgement and role change', () => {
+  const view = dashboard();
+  const control = {disabled:false, dataset:{}};
+  view.controls.push(control);
+  // Restrict selector mock to the write forms; unrelated selector iterations must not overwrite it.
+  view.context.document.querySelectorAll = selector => selector.includes('#capacityForm') ? [control] : [];
+  view.run('state.bnode.enabled=true; state.latest={connection:{connected:true}, command_control:{writes_paused:true}}; applyPermissions()');
+  assert.equal(control.disabled, true);
+  view.run('state.latest.command_control.writes_paused=false; applyPermissions()');
+  assert.equal(control.disabled, false);
+  view.run('state.auth.role="viewer"; applyPermissions()');
+  assert.equal(control.disabled, true);
+  view.run('state.auth.role="operator"; applyPermissions()');
+  assert.equal(control.disabled, false);
+});

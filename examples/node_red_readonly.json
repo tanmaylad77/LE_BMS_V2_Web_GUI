@@ -1,0 +1,156 @@
+[
+  {
+    "id": "bms-readonly",
+    "type": "tab",
+    "label": "BMS read-only bridge"
+  },
+  {
+    "id": "bms-poll",
+    "z": "bms-readonly",
+    "type": "inject",
+    "name": "Read state every second",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "1",
+    "once": false,
+    "onceDelay": 1,
+    "payload": "",
+    "payloadType": "str",
+    "wires": [
+      [
+        "bms-timeout"
+      ]
+    ]
+  },
+  {
+    "id": "bms-read",
+    "z": "bms-readonly",
+    "type": "http request",
+    "name": "BMS HTTPS state (Bearer credential)",
+    "method": "GET",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "${BMS_STATE_URL}",
+    "useAuth": true,
+    "authType": "bearer",
+    "persist": false,
+    "senderr": true,
+    "headers": [],
+    "wires": [
+      [
+        "bms-map",
+        "bms-watchdog"
+      ]
+    ]
+  },
+  {
+    "id": "bms-errors",
+    "z": "bms-readonly",
+    "type": "catch",
+    "name": "BMS request failed",
+    "scope": [
+      "bms-read"
+    ],
+    "uncaught": false,
+    "wires": [
+      [
+        "bms-map"
+      ]
+    ]
+  },
+  {
+    "id": "bms-watchdog",
+    "z": "bms-readonly",
+    "type": "trigger",
+    "name": "No response for 5s -> unavailable",
+    "op1": "",
+    "op1type": "nul",
+    "op2": "offline",
+    "op2type": "str",
+    "duration": "5",
+    "units": "s",
+    "extend": true,
+    "bytopic": "all",
+    "reset": "",
+    "wires": [
+      [
+        "bms-map"
+      ]
+    ]
+  },
+  {
+    "id": "bms-map",
+    "z": "bms-readonly",
+    "type": "function",
+    "name": "Only current schema/fresh data; strip headers",
+    "func": "// Paste into a Node-RED Function node with one output, after the HTTP request.\n// Bearer tokens belong in HTTP node credentials, never msg.headers or this code.\nconst data = msg.payload?.derived?.integration;\nconst age = Date.now() - Date.parse(data?.observed_at);\nconst ready = msg.statusCode === 200 && data?.schema_version === 1 &&\n  data.connected_verified === true && age >= 0 && age <= 3000;\nconst base = String(env.get('HA_BASE_URL') || '').replace(/\\/$/, '');\nif (!/^https:\\/\\/[a-zA-Z0-9.-]+(?::[0-9]+)?$/.test(base)) {\n  node.error('Configure HTTPS HA_BASE_URL without credentials or a path.');\n  return null;\n}\nconst alive = metric => ready && Date.parse(metric?.valid_until) > Date.now();\nconst numeric = (metric, field, qualities) => alive(metric) &&\n  qualities.includes(metric.quality) && Number.isFinite(metric[field]) ? metric[field] : 'unavailable';\nconst metrics = [\n  ['current', numeric(data?.current, 'value_a', ['fresh']), 'A', data?.current?.quality],\n  ['voltage', numeric(data?.voltage, 'value_v', ['fresh']), 'V', data?.voltage?.quality],\n  ['soc_estimate', numeric(data?.soc, 'value_percent', ['runtime_estimate', 'trusted_cumulative', 'untrusted']), '%', data?.soc?.quality],\n  ['soc_quality', ready && alive(data?.soc) ? data.soc.quality : 'unavailable', null, data?.soc?.quality],\n];\n// Construct new messages: original headers, cookies, errors and raw telemetry do not propagate.\nreturn [metrics.map(([name, value, unit, quality]) => ({\n  method: 'POST',\n  url: `${base}/api/states/sensor.bms_${name}`,\n  headers: { 'Content-Type': 'application/json' },\n  payload: { state: value, attributes: {\n    friendly_name: `BMS ${name.replaceAll('_', ' ')}`,\n    ...(unit ? { unit_of_measurement: unit } : {}),\n    quality: value === 'unavailable' ? 'unavailable' : quality,\n    current_source: ready ? data.current_source : 'unavailable',\n    commissioned: ready ? data.commissioned : null,\n    observed_at: ready ? data.observed_at : null,\n    valid_until: ready ? (name.startsWith('soc_') ? data.soc?.valid_until : data[name]?.valid_until) : null,\n  } },\n}))];\n",
+    "outputs": 1,
+    "noerr": 0,
+    "wires": [
+      [
+        "bms-ha"
+      ]
+    ]
+  },
+  {
+    "id": "bms-ha",
+    "z": "bms-readonly",
+    "type": "http request",
+    "name": "Home Assistant (separate Bearer credential)",
+    "method": "use",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "",
+    "useAuth": true,
+    "authType": "bearer",
+    "persist": false,
+    "headers": [],
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "bms-watchdog-start",
+    "z": "bms-readonly",
+    "type": "inject",
+    "name": "Start response watchdog once",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "once": true,
+    "onceDelay": ".2",
+    "payload": "startup",
+    "payloadType": "str",
+    "wires": [
+      [
+        "bms-watchdog"
+      ]
+    ]
+  },
+  {
+    "id": "bms-timeout",
+    "z": "bms-readonly",
+    "type": "change",
+    "name": "BMS HTTP timeout 3s",
+    "rules": [
+      {
+        "t": "set",
+        "p": "requestTimeout",
+        "pt": "msg",
+        "to": "3000",
+        "tot": "num"
+      }
+    ],
+    "wires": [
+      [
+        "bms-read"
+      ]
+    ]
+  }
+]

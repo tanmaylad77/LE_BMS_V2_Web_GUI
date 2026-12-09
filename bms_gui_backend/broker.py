@@ -1,0 +1,264 @@
+"""One serial owner; fresh observations never imply causality or persistence."""
+from __future__ import annotations
+import asyncio
+from collections import OrderedDict
+import re
+import time
+import uuid
+from .commands import normalize_command
+from .transactions import WRITE_CAPS, parse_ack
+from .telemetry_parser import parse_telemetry_line
+
+RECONCILE_KEYS = ('BCAP', 'BORD', 'CAPA', 'PSOC', 'RCAP', 'RTCS')
+RECONCILE_MAX_AGE = 60  # Monotonic receipt age; repeat reads if review takes longer.
+
+
+def valid_observation(line, key):
+    parsed = parse_telemetry_line(line)
+    if parsed.level != 'ok' or parsed.key != key:
+        return False
+    raw = line.partition('=')[2]
+    if key in {'BDBG', 'CDBG'}:
+        names = [re.split('[:=]', part, maxsplit=1)[0] for part in raw.split(',')]
+        if len(names) != len(set(names)):
+            return False
+    if key in {'CAPA', 'PSOC', 'RCAP'}:
+        if not re.fullmatch(r'[0-9]{1,9}', raw):
+            return False
+        return 1 <= int(raw) <= 2000 if key == 'CAPA' else 0 <= int(raw) <= (10000 if key == 'PSOC' else 200000)
+    if key == 'SDIR':
+        return type(parsed.value) is int and parsed.value in (0, 1)
+    if key == 'PCFG':
+        return isinstance(parsed.value, dict)
+    if key == 'SOUR':
+        return isinstance(parsed.value, dict)
+    if key in {'RTCT', 'RTCS'}:
+        return True  # Parser validates complete shape and range.
+    if key == 'BCAP':
+        return isinstance(parsed.value, dict) and 'active' in parsed.value
+    if key == 'BORD':
+        fields = raw.split(',')
+        return len(fields) == 16 and all(x == '-' or re.fullmatch(r'[0-9]|1[0-5]', x) for x in fields) and len([x for x in fields if x != '-']) == len(set(x for x in fields if x != '-'))
+    if key == 'BDBG':
+        value = parsed.value
+        return set(('live', 'temp', 'volt', 'vvalid', 'vunk', 'vinv')).issubset(value) and isinstance(value['live'], list) and all(type(x) is int and 0 <= x <= 15 for x in value['live']) and all(type(value[x]) is int and value[x] >= 0 for x in ('temp', 'volt', 'vvalid', 'vunk', 'vinv'))
+    if key == 'CDBG':
+        value = parsed.value
+        arrays = ('frames', 'accepted', 'rejected', 'session', 'current', 'sessionchg', 'instant', 'instant_frames')
+        counters = ('unk', 'invalid', 'instant_invalid')
+        if not set((*arrays, *counters, 'live')).issubset(value):
+            return False
+        if not isinstance(value['live'], list) or any(type(x) is not int or not 0 <= x <= 7 for x in value['live']):
+            return False
+        for name in arrays:
+            items = value[name]
+            if not isinstance(items, list) or len(items) != 8 or any(type(x) is not int for x in items):
+                return False
+            if name not in {'current', 'instant'} and any(x < 0 for x in items):
+                return False
+        return all(type(value[name]) is int and value[name] >= 0 for name in counters)
+    return False
+
+
+class Broker:
+    def __init__(self, hub, store, authorize, timeout=4):
+        self.hub, self.store, self.authorize, self.timeout = hub, store, authorize, timeout
+        self.connection_lock = asyncio.Lock()
+        self.queue = asyncio.Queue(maxsize=32)
+        self.operations = OrderedDict()
+        self.generation = 0
+        self.current = None
+        self.waiter = None
+        self.task = None
+        self.observed = {}
+        self.blocked = False
+        self.accepting = True
+
+    def start(self):
+        self.blocked = self.store.metadata('write-quarantine') == '1'
+        self.task = asyncio.create_task(self.run())
+
+    async def stop(self):
+        self.invalidate('Service stopped')
+        if self.task:
+            self.task.cancel()
+            try:
+                await self.task
+            except asyncio.CancelledError:
+                pass
+
+    def invalidate(self, reason):
+        self.generation += 1
+        self.observed.clear()
+        if self.waiter and not self.waiter.done():
+            self.waiter.set_result(('uncertain', reason, None))
+
+    def submit(self, text, actor, token=None):
+        command = normalize_command(text).text
+        if getattr(self.hub, "requires_verification", False):
+            if not self.hub.state.profile.supports_command(command):
+                raise RuntimeError("Command is unavailable on this controller profile.")
+            if not self.hub.state.connection.verified:
+                raise RuntimeError("Central is unverified; commands and polling are disabled.")
+            if command.startswith("SET+"):
+                key = command[4:].split("=")[0]
+                if key in WRITE_CAPS and (not self.hub.protocol or WRITE_CAPS[key] not in self.hub.protocol["caps"]):
+                    raise RuntimeError("This write has no negotiated correlated acknowledgement; disabled.")
+        if not self.accepting:
+            raise RuntimeError('Serial commands stopped by Disconnect; connect again before submitting commands.')
+        if self.queue.full() or len([o for o in self.operations.values() if o['status'] == 'pending']) >= 32:
+            raise RuntimeError('Command queue full.')
+        if command.startswith('SET+') and self.blocked:
+            raise RuntimeError('Writes paused: read current state and explicitly acknowledge the uncertain outcome.')
+        op = dict(id=uuid.uuid4().hex, command=command, actor=actor, status='pending', detail='Queued', generation=self.generation, created_at=time.time(), sent_at=None, reply=None, persistence='not established')
+        self.operations[op['id']] = op
+        while len(self.operations) > 128:
+            first = next(iter(self.operations))
+            if self.operations[first]['status'] == 'pending':
+                break
+            self.operations.pop(first)
+        self.queue.put_nowait((op, token))
+        return dict(op)
+
+    def suspend(self, reason):
+        """Stop new handoffs immediately; the active OS write still owns its lock."""
+        self.accepting = False
+        self.invalidate(reason)
+        while not self.queue.empty():
+            op, _ = self.queue.get_nowait()
+            self.finish(op, 'rejected', 'Disconnected before serial handoff.')
+            self.queue.task_done()
+
+    def finish(self, op, status, detail, reply=None):
+        op.update(status=status, detail=detail, reply=reply, completed_at=time.time())
+        if status == 'uncertain':
+            self.blocked = True
+            self.observed.clear()
+            self.store.metadata('write-quarantine', '1')
+        self.store.audit(op['actor'], 'command-result', op)
+
+    def observe(self, line):
+        op = self.current
+        if not op or not self.waiter or self.waiter.done() or op['generation'] != self.generation or time.monotonic() < op['_sent_monotonic']:
+            return
+        cmd = op['command']
+        transaction = op.get('_transaction')
+        if transaction:
+            ack = parse_ack(line, transaction)
+            if ack:
+                status = 'confirmed' if ack['status'] == 'applied' else 'rejected' if ack['status'] == 'rejected' else 'uncertain'
+                if ack['key'] in {'SDIR','PCFG'} and ack['status'] in {'applied','partial','uncertain'}:
+                    self.hub.state.invalidate_current(ack['key'])
+                op['persistence'] = ack['nvs']
+                op['scopes'] = {key: ack[key] for key in ('ram', 'rtc', 'nvs')}
+                detail = f"{ack['status']}: RAM {ack['ram']}; RTC {ack['rtc']}; NVS {ack['nvs']}; value {ack['value']}; {ack['reason']}."
+                if ack['nvs'] == 'verified':
+                    detail += ' Immediate NVS readback verified; power-loss retention untested.'
+                if ack['rtc'] == 'verified':
+                    detail += ' Clock readback verified; battery retention untested.'
+                self.waiter.set_result((status, detail, line))
+            return
+        match = None
+        if cmd == 'GET+SOUR' and not self.hub.state.profile.matches_source(parse_telemetry_line(line).value):
+            return
+        if cmd.startswith('GET+') and valid_observation(line, cmd[4:]):
+            match = ('confirmed', 'Fresh observed state; query attribution and persistence are not established.', line)
+            self.observed[cmd[4:]] = time.monotonic()
+        elif cmd.startswith('SET+CAPA=') and line == 'OK+CAPA=' + cmd.split('=')[1]:
+            match = ('uncertain', 'Matching capacity observed; a same-key GET reply cannot be distinguished from this SET acknowledgement. RAM state observed; NVS persistence is unchecked.', line)
+        elif cmd in {'SET+BCAP=1', 'SET+BCAP=0', 'SET+BCLR=1'}:
+            ack = {'SET+BCAP=1': 'OK+BCAP=START', 'SET+BCAP=0': 'OK+BCAP=STOP', 'SET+BCLR=1': 'OK+BCLR=1'}[cmd]
+            if line == ack:
+                detail = {'SET+BCAP=1': 'Capture started; saved map unchanged.', 'SET+BCAP=0': 'Complete capture committed after checked NVS write; read saved map separately.', 'SET+BCLR=1': 'Map cleared in RAM; NVS persistence is unchecked. Read order separately.'}[cmd]
+                match = ('confirmed', detail, line)
+            rejection = {'SET+BCAP=1': 'ER+BCAP=Start requires all 16 live nodes and idle capture', 'SET+BCAP=0': 'ER+BCAP=Capture not saved; previous order retained'}.get(cmd)
+            if rejection and line == rejection:
+                match = ('rejected', line[3:], line)
+        elif cmd.startswith(('SET+PSOC=', 'SET+RTCT=')):
+            key, value = cmd[4:].split('=')
+            expected = {int(value), int(value) + 1} if key == 'RTCT' else {int(value)}
+            if valid_observation(line, key) and int(line.partition('=')[2]) in expected:
+                match = ('uncertain', 'Matching state observed; periodic telemetry cannot confirm this write. Read state before further writes.', line)
+            if key == 'RTCT' and line in {'ER+RTCT=invalid_epoch', 'ER+RTCT=invalid_command', 'ER+RTCT=missing'}:
+                match = ('rejected', line[3:], line)
+            if key == 'RTCT' and line in {'ER+RTCT=write_failed', 'ER+RTCT=readback_failed'}:
+                match = ('uncertain', 'Clock write/readback failed; partial change is possible.', line)
+        if line.startswith('ER+CODE='):
+            match = ('uncertain', 'Generic device error has no command identity.', line)
+        if match:
+            self.waiter.set_result(match)
+
+    async def run(self):
+        while True:
+            op, token = await self.queue.get()
+            try:
+                async with self.connection_lock:
+                    if getattr(self.hub, 'requires_verification', False) and not self.hub.state.profile.supports_command(op['command']):
+                        self.finish(op, 'rejected', 'Command is unavailable on the current controller profile.')
+                        continue
+                    if getattr(self.hub, 'requires_verification', False) and not self.hub.state.connection.verified:
+                        self.finish(op, 'rejected', 'Central verification lost before sending.')
+                        continue
+                    if not self.accepting or op['generation'] != self.generation or not self.hub.state.connection.connected:
+                        self.finish(op, 'rejected', 'Connection changed or unavailable before sending.')
+                        continue
+                    if token is not None and not self.authorize(token):
+                        self.finish(op, 'rejected', 'Session expired, revoked or no longer authorized before sending.')
+                        continue
+                    if op['command'].startswith('SET+') and self.blocked:
+                        self.finish(op, 'rejected', 'Writes paused after uncertain outcome.')
+                        continue
+                    wire = normalize_command(op['command']).wire_text()
+                    if op['command'].startswith(('SET+RTCT=', 'SET+CAPA=', 'SET+PSOC=', 'SET+SDIR=', 'SET+PCFG=')) and getattr(self.hub, 'requires_verification', False):
+                        key, value = op['command'][4:].split('=')
+                        protocol = self.hub.protocol
+                        if not protocol or key not in WRITE_CAPS or WRITE_CAPS[key] not in protocol['caps'] or protocol['last'] >= 0xffffffffffffffff:
+                            self.finish(op, 'rejected', 'Write capability unavailable or transaction IDs exhausted; reconnect/reconcile required.')
+                            continue
+                        protocol['last'] += 1
+                        transaction = dict(boot=protocol['boot'], id=f"{protocol['last']:016x}", key=key, value=value)
+                        op['_transaction'] = transaction
+                        op['transaction'] = dict(transaction)
+                        wire = f"SET+TXN1={transaction['boot']},{transaction['id']},{key},{value}\r\n".encode()
+                    self.current = op
+                    self.waiter = asyncio.get_running_loop().create_future()
+                    op['sent_at'] = time.time()
+                    op['_sent_monotonic'] = time.monotonic()
+                    # Persist quarantine BEFORE handing off any write, covering process crash.
+                    if op['command'].startswith('SET+'):
+                        self.store.metadata('write-quarantine', '1')
+                    try:
+                        await asyncio.wait_for(self.hub.transport.write(wire), self.timeout)
+                        self.hub.state.note_tx(op['command'])
+                        status, detail, reply = await asyncio.wait_for(self.waiter, self.timeout)
+                    except (TimeoutError, RuntimeError, OSError) as exc:
+                        status, detail, reply = 'uncertain', 'Outcome unknown after transport attempt: ' + (str(exc) or 'response timeout'), None
+                        op.pop('scopes', None)
+                        op['persistence'] = 'not established'
+                    if op['generation'] != self.generation:
+                        status, detail, reply = 'uncertain', 'Connection generation changed during transport handoff; outcome unknown.', None
+                        op.pop('scopes', None)
+                        op['persistence'] = 'not established'
+                    self.finish(op, status, detail, reply)
+                    if op['command'].startswith('SET+') and status in {'confirmed', 'rejected'}:
+                        self.store.metadata('write-quarantine', '0')
+                    await self.hub.broadcast()
+            except asyncio.CancelledError:
+                if op['status'] == 'pending':
+                    self.finish(op, 'uncertain' if op['sent_at'] else 'rejected', 'Service stopped; no automatic retry.')
+                raise
+            finally:
+                self.current = self.waiter = None
+                op.pop('_sent_monotonic', None)
+                op.pop('_transaction', None)
+                self.queue.task_done()
+
+    def acknowledge(self, actor):
+        now = time.monotonic()
+        required = self.hub.state.profile.reconcile_keys
+        recent = all(key in self.observed and 0 <= now - self.observed[key] <= RECONCILE_MAX_AGE for key in required)
+        if getattr(self.hub, "requires_verification", False) and not self.hub.state.connection.verified or not self.accepting or not self.hub.state.connection.connected or self.current or not self.queue.empty() or not recent:
+            raise RuntimeError('Wait for fresh ' + '/'.join(required) + ' observations from the last 60 seconds before acknowledging.')
+        self.blocked = False
+        self.store.metadata('write-quarantine', '0')
+        self.store.audit(actor, 'uncertainty-acknowledged', {'generation': self.generation})

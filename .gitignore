@@ -6,3 +6,18 @@ dashboard.pid
 dashboard.*.log
 .idea/
 .vscode/
+
+# Local commissioning records contain host identities and are not public artifacts.
+docs/evidence/
+docs/HARDWARE_2026-10-08.md
+docs/TAILNET_2026-10-09.md
+docs/LIVE_DISCOVERY_2026-10-11.md
+docs/WORKLOG_2026-10-08.md
+*.sqlite3
+*.sqlite3-*
+
+# Local environment/credential files must never become public defaults.
+.env
+.env.*
+!.env.example
+*.credentials.json

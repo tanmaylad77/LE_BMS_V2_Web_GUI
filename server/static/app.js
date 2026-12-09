@@ -1,5 +1,11 @@
 const state = {
+  auth: null, sessionEpoch: 0, socket: null, results: [], connectionBusy: false, connectionError: "",
+  streamRevision: 0, snapshotStreams: new WeakMap(),
+  portsBusy: false, portsError: "", portEdited: false, recovery: { busy: false, error: "" },
+  logBaseline: [], loginBusy: false, logoutPending: null,
   latest: null,
+  currentHold: null,
+  configBusy: false, configDraftKey: null, configEdited: new Set(),
   viewLog: null,
   heatmapHover: null,
   lastTempUpdatedAt: null,
@@ -8,6 +14,10 @@ const state = {
   voltageFlashAt: new Map(),
   activePage: "dashboard",
   dark: localStorage.getItem("le-bms-theme") !== "light",
+  bnode: { enabled: false, epoch: 0, timer: null, inFlight: false, pendingRefresh: false,
+    lastRefreshAt: 0, eventSignature: "", queue: Promise.resolve(), actionPending: null,
+    actionBusy: false, refreshError: "", wsConnected: null, disconnecting: false },
+  rtc: { busy: false, pending: null, message: "", error: "", lastErrorAt: null, connectionKey: null },
 };
 
 const tempScale = [
@@ -42,6 +52,7 @@ function formatValue(value, unit = "") {
   if (value === undefined || value === null || value === "") return "--";
   if (typeof value === "boolean") return value ? "SET" : "OK";
   if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "--";
     const digits = Math.abs(value) >= 100 ? 0 : 2;
     return `${value.toFixed(digits)}${unit ? ` ${unit}` : ""}`;
   }
@@ -83,75 +94,324 @@ function renderAgeChip(id, updatedAt) {
 }
 
 async function api(path, options = {}) {
+  const epoch = state.sessionEpoch;
+  const streamRevision = state.streamRevision;
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    body: options.method === "POST" ? options.body || "{}" : options.body,
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": state.auth?.csrf || "", ...options.headers },
   });
+  if (epoch !== state.sessionEpoch) throw new Error("Session changed; request discarded.");
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: response.statusText }));
+    if (epoch !== state.sessionEpoch) throw new Error("Session changed; request discarded.");
+    if (response.status === 401 && path !== "/api/login") clearAccount("Session expired. Log in again.");
     throw new Error(body.detail || response.statusText);
   }
-  return response.json();
+  const data = await response.json();
+  if (epoch !== state.sessionEpoch) throw new Error("Session changed; request discarded.");
+  if (data?.connection) state.snapshotStreams.set(data, streamRevision);
+  if (options.method === "POST" && data.operation) {
+    let operation = data.operation;
+    showOperation(operation);
+    while (operation.status === "pending") {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      if (epoch !== state.sessionEpoch) throw new Error("Session changed; waiting stopped.");
+      operation = (await api(`/api/operations/${operation.id}`)).operation;
+      if (epoch !== state.sessionEpoch) throw new Error("Session changed; waiting stopped.");
+      showOperation(operation);
+    }
+    if (operation.status !== "confirmed") throw new Error(`${operation.status}: ${operation.detail}`);
+    return { operation };
+  }
+  return data;
+}
+
+function showOperation(operation) {
+  state.results = state.results.filter(item => item.id !== operation.id);
+  state.results.unshift(operation);
+  state.results = state.results.slice(0, 10);
+  $("actionResults").replaceChildren();
+  for (const item of state.results) {
+    const row = document.createElement("li");
+    row.textContent = `${item.command} · ${item.status} · ${item.detail}`;
+    $("actionResults").appendChild(row);
+  }
+}
+
+function controllerFeatures(snapshot = state.latest) {
+  return { capture: true, rtc: true, temperature_source: "b_nodes", current_source: "cumulative_nodes", ...(snapshot?.profile?.features || {}) };
+}
+
+function sourceStatus(snapshot, now = Date.now()) {
+  const at = snapshot.updated_at?.SOUR;
+  const age = now - new Date(at).getTime();
+  return snapshot.connection?.connected === true && snapshot.command_control?.verified !== false && typeof at === "string" && age >= 0 && age <= 6000 &&
+    (!snapshot.connection.last_connected_at || at >= snapshot.connection.last_connected_at) &&
+    snapshot.telemetry?.SOUR && typeof snapshot.telemetry.SOUR === "object" ? snapshot.telemetry.SOUR : null;
+}
+
+function renderProfile(snapshot) {
+  const features = controllerFeatures(snapshot);
+  const raw = features.current_source === "legacy_raw_host";
+  const source = sourceStatus(snapshot);
+  const fault = source?.settings_fault ?? snapshot.derived?.integration?.settings_fault;
+  $("controllerTitle").textContent = snapshot.connection?.verified === true ? raw ? "Central V1" : "Central V2" : "Central";
+  $("currentTitle").textContent = raw ? "Raw Shunt Current" : "Shunt Currents";
+  $("primaryCurrentHeading").textContent = raw ? "Raw-shunt current" : "Cumulative current";
+  $("instantCurrentHeading").hidden = raw;
+  $("currentNote").textContent = raw ? "Legacy raw shunt; Central integrates received samples for a runtime estimate. Gaps invalidate trust. Muted held values are display-only and are never integrated." : "Muted bars are held last-good readings; their ages are shown above. Instant current is display-only. SoC and current safety use cumulative charge.";
+  if (raw) {
+    $("svalChip").textContent = !source ? "Unknown" : source.settings_fault !== false || !source.commissioned ? "Untrusted" : source.soc === "runtime_estimate" ? "Runtime estimate" : "Untrusted";
+    $("svalChip").style.color = source?.soc === "runtime_estimate" ? "var(--warn)" : "var(--muted)";
+  }
+  if (features.source_status && (!source || source.settings_fault !== false)) {
+    $("svalChip").textContent = fault === true ? "Untrusted · settings fault" : "Unknown settings health";
+    $("svalChip").style.color = "var(--warn)";
+  }
+  $("sourceStatus").hidden = !features.source_status;
+  $("sourceStatus").textContent = !source ? fault === true ? "Settings fault remains; awaiting fresh controller source status." : "Controller source/commissioning status unavailable." : [features.experimental ? "Experimental profile" : "Controller sources", source.settings_fault === true ? "Settings fault — current limits inhibited" : source.settings_fault !== false ? "Settings health unknown" : source.commissioned ? "Commissioned" : "Uncommissioned — current limits inhibited", `Voltage: ${source.voltage}`, raw ? "Current: legacy raw shunt / Central integration" : "Current: cumulative nodes", `SoC: ${source.soc.replaceAll("_", " ")}`, `Controller current: ${source.settings_fault === false && source.cfresh ? "fresh" : "unavailable or inhibited"}`, `Voltage: ${source.vfresh ? "fresh" : "unavailable"}`, `CAN2 transmit: ${source.can2 ? "accepted by driver" : "unavailable"}`].join(" · ");
+  for (const element of document.querySelectorAll('.node-summary, .bnode-panel, .order-panel')) element.hidden = !features.capture;
+  for (const element of document.querySelectorAll('.rtc-panel')) element.hidden = !features.rtc;
+  for (const element of document.querySelectorAll('.heatmap-panel')) element.hidden = features.temperature_source === "external";
+  $("externalTemperature").hidden = features.temperature_source !== "external";
+  $("victronTemperatureDefault").textContent = features.victron_temperature_default_c === 10 ? "Victron temperature: configured default 10 °C, not a measured pack or external-sensor temperature." : "Victron temperature default not advertised.";
+  const keys = features.reconcile_keys;
+  if (keys) $("recoveryNote").textContent = `Review current ${keys.join(" / ")} state before acknowledging. Observations cannot replace a missing write result.`;
+}
+
+function applyPermissions() {
+  if (!state.auth) return;
+  const operator = state.auth.authenticated && ["operator", "admin"].includes(state.auth.role);
+  const connected = state.latest?.connection?.connected === true && state.bnode.enabled && state.latest?.command_control?.verified !== false;
+  const features = controllerFeatures();
+  const paused = state.latest?.command_control?.writes_paused === true;
+  const supportsWrite = key => state.latest?.command_control?.capabilities === undefined || state.latest.command_control.capabilities.includes(`txn_${key.toLowerCase()}`);
+  for (const element of document.querySelectorAll("#capacityForm input, #capacityForm button, #socForm input, #socForm button")) element.disabled = !operator || !connected || paused;
+  for (const key of ["CAPA", "PSOC"]) for (const element of document.querySelectorAll(key === "CAPA" ? "#capacityForm input, #capacityForm button" : "#socForm input, #socForm button")) element.disabled = !operator || !connected || paused || !supportsWrite(key);
+  for (const element of document.querySelectorAll("[data-command], #commandForm input, #commandForm button, #refreshCapture")) element.disabled = !operator || !connected || element.dataset?.command && state.latest?.profile?.commands && !state.latest.profile.commands.includes(element.dataset.command);
+  for (const element of document.querySelectorAll("#connect, #manualPort, #portSelect")) element.disabled = !operator || state.connectionBusy || state.latest?.connection?.disconnecting === true;
+  $("disconnect").disabled = !operator || state.connectionBusy;
+  $("readRtc").disabled = !operator || !connected || !features.rtc || state.rtc.busy;
+  $("setRtc").disabled = !operator || !connected || !features.rtc || paused || state.rtc.busy || !supportsWrite("RTCT");
+  const capture = state.latest?.derived?.b_node?.capture || {};
+  const statusAge = Date.now() - new Date(capture.status_at || state.latest?.updated_at?.BCAP).getTime();
+  const statusAt = state.latest?.updated_at?.BCAP;
+  const currentConnection = typeof statusAt === "string" && (!state.latest?.connection?.last_connected_at || statusAt >= state.latest.connection.last_connected_at);
+  const freshIdle = currentConnection && capture.active === false && capture.live_count === 16 && statusAge >= 0 && statusAge <= 6000 && (!capture.error_at || new Date(capture.status_at).getTime() >= new Date(capture.error_at).getTime());
+  for (const element of document.querySelectorAll('[data-action]')) {
+    const write = ["start_capture", "stop_capture", "clear_order"].includes(element.dataset.action);
+    element.disabled = !operator || !connected || !features.capture || state.bnode.actionBusy || write && paused || element.dataset.action === "start_capture" && !freshIdle;
+  }
+  $("refreshCapture").disabled = !operator || !connected || !features.capture;
+  for (const element of document.querySelectorAll('#geometryForm input, #geometryForm button')) element.disabled = !operator || !connected || paused || state.configBusy || !features.pack_config;
+  for (const element of document.querySelectorAll('#directionForm select, #directionForm button')) element.disabled = !operator || !connected || paused || state.configBusy || !features.direction;
+  $("applyGeometry").disabled = !operator || !connected || paused || state.configBusy || !features.pack_config || !geometryValid();
+  $("applyDirection").disabled = !operator || !connected || paused || state.configBusy || !features.direction || !["0","1"].includes($("shuntDirection").value);
+  $("refreshPorts").disabled = state.portsBusy;
+  $("reconcile").disabled = !operator || !connected || state.recovery.busy;
+  $("acknowledge").disabled = !operator || !connected || state.recovery.busy;
+  const recovering = operator && state.latest?.command_control?.writes_paused === true;
+  for (const id of ["reconcile", "acknowledge", "recoveryNote"]) $(id).hidden = !recovering;
+}
+
+function clearAccount(message = "") {
+  state.sessionEpoch += 1;
+  state.auth = null;
+  stopBNodePolling();
+  const socket = state.socket;
+  state.socket = null;
+  if (socket) socket.close();
+  state.latest = null;
+  state.currentHold = null;
+  state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
+  for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
+  state.viewLog = null;
+  state.logBaseline = [];
+  state.portEdited = false;
+  $("manualPort").value = "";
+  $("portSelect").value = "";
+  state.portsBusy = false; state.portsError = "";
+  state.recovery = { busy: false, error: "" };
+  state.results = [];
+  state.lastTempUpdatedAt = state.lastVcelUpdatedAt = null;
+  state.heatmapHover = null;
+  state.bnode.refreshError = "";
+  state.rtc.busy = false;
+  state.rtc.connectionKey = state.rtc.lastErrorAt = null;
+  state.rtc.pending = null;
+  state.rtc.message = state.rtc.error = "";
+  state.connectionError = "";
+  state.connectionBusy = false;
+  state.tempFlashAt.clear(); state.voltageFlashAt.clear();
+  $("dashboardApp").hidden = true;
+  $("loginPanel").hidden = false;
+  $("loginPassword").value = "";
+  $("actionResults").replaceChildren();
+  $("rawLog").replaceChildren();
+  $("shuntReadings").replaceChildren();
+  $("bOrder").replaceChildren();
+  $("heatTooltip").hidden = true;
+  $("loginError").textContent = message;
+  for (const id of ["currentControlError", "commandError", "captureMessage", "captureError", "writeStatus", "portStatus"]) $(id).textContent = "";
+  $("commandInput").value = "";
+  // Clear rendered private data, including canvas pixels, before another account logs in.
+  for (const element of document.querySelectorAll('#dashboardApp strong, #dashboardApp em, #dashboardApp pre, #accountStatus, #currentDebug, #liveNodes')) element.textContent = "";
+  for (const canvas of document.querySelectorAll('#dashboardApp canvas')) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+}
+
+async function startAccount(account) {
+  const epoch = ++state.sessionEpoch;
+  state.auth = account;
+  $("loginPanel").hidden = true;
+  $("dashboardApp").hidden = false;
+  $("accountStatus").textContent = `${account.username} · ${account.role}`;
+  applyPermissions();
+  // Bindings already exist: network failures must leave logout and retry usable.
+  try {
+    render(await api("/api/state"));
+  } catch (error) {
+    if (epoch !== state.sessionEpoch) return;
+    state.connectionError = `State refresh failed: ${error.message}`;
+    $("portStatus").textContent = state.connectionError;
+  }
+  if (epoch !== state.sessionEpoch) return;
+  await refreshPorts();
+  if (epoch === state.sessionEpoch) connectWebSocket();
+}
+
+function alignPortSelection() {
+  const port = state.latest?.connection?.port;
+  if (state.portEdited || !port || !state.latest?.connection?.connected) return;
+  const select = $("portSelect");
+  if (!Array.from(select.children).some(option => option.value === port)) {
+    const option = document.createElement("option");
+    option.value = port;
+    option.textContent = `${port} - connected`;
+    select.appendChild(option);
+  }
+  select.value = port;
 }
 
 async function refreshPorts() {
-  const data = await api("/api/ports");
-  const select = $("portSelect");
-  const previous = select.value;
-  select.innerHTML = "";
-  for (const port of data.ports) {
-    const option = document.createElement("option");
-    option.value = port.device;
-    option.textContent = `${port.device}${port.description ? ` - ${port.description}` : ""}`;
-    select.appendChild(option);
+  if (state.portsBusy) return;
+  const epoch = state.sessionEpoch;
+  state.portsBusy = true;
+  state.portsError = "";
+  $("refreshPorts").disabled = true;
+  try {
+    const data = await api("/api/ports");
+    if (epoch !== state.sessionEpoch) return;
+    if (data.bench_usb) $("benchUsb").textContent = data.bench_usb.devices.map(device => `${device.name}: ${device.status}`).join(" · ");
+    const select = $("portSelect");
+    const previous = select.value;
+    select.innerHTML = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = data.ports.length ? "Select a serial port" : "No serial ports found";
+    select.appendChild(placeholder);
+    for (const port of data.ports) {
+      const option = document.createElement("option");
+      option.value = port.device;
+      const candidate = port.vid === 0x303a && port.pid === 0x1001 && !!port.serial_number;
+      option.textContent = `${port.device} · ${candidate ? `Central candidate (${port.serial_number})` : port.description || "not a Central candidate"}`;
+      if (port.vid !== undefined) option.disabled = !candidate;
+      select.appendChild(option);
+    }
+    select.value = data.ports.some(port => port.device === previous) ? previous : "";
+    alignPortSelection();
+  } catch (error) {
+    if (epoch === state.sessionEpoch) state.portsError = `Port scan failed: ${error.message}`;
+  } finally {
+    if (epoch === state.sessionEpoch) {
+      state.portsBusy = false;
+      if (state.latest) render(state.latest);
+      else $("portStatus").textContent = [state.connectionError, state.portsError].filter(Boolean).join(" · ");
+      $("refreshPorts").disabled = false;
+      applyPermissions();
+    }
   }
-  if (data.ports.length === 0) {
-    const option = document.createElement("option");
-    option.value = "";
-    option.textContent = "No serial ports found";
-    select.appendChild(option);
-  }
-  if (previous) select.value = previous;
 }
 
 function render(snapshot) {
+  const streamRevision = state.snapshotStreams.get(snapshot);
+  if (streamRevision !== undefined && streamRevision < state.streamRevision) return;
   state.latest = snapshot;
+  renderProfile(snapshot);
+  renderPackSettings(snapshot);
+  alignPortSelection();
   const telemetry = snapshot.telemetry || {};
   const connection = snapshot.connection || {};
   const derived = snapshot.derived || {};
   const updatedAt = snapshot.updated_at || {};
+  state.bnode.disconnecting = connection.disconnecting === true || state.connectionBusy && state.bnode.disconnecting;
 
   const badge = $("connectionBadge");
-  badge.textContent = connection.connected ? `Connected ${connection.port || ""}` : "Disconnected";
-  badge.className = `badge ${connection.connected ? "good" : "bad"}`;
+  badge.textContent = connection.disconnecting ? "Disconnecting · waiting for serial I/O" : connection.connected ? `${connection.verified === false ? "Unverified / read-only" : connection.verified === true ? "Verified Central" : "Port open"} ${connection.port || ""}` : "Disconnected";
+  badge.className = `badge ${connection.connected || connection.disconnecting ? "" : "bad"}`;
   $("portStatus").textContent = connection.error
     ? `Port ${connection.port || "--"}: ${connection.error}`
     : `Port ${connection.port || "--"} at ${connection.baudrate || 115200} baud`;
+  if (snapshot.selected_usb) $("portStatus").textContent += ` · Selected USB ${snapshot.selected_usb.serial_number} · ${connection.verification || "unverified"}`;
+  $("captureCapability").textContent = snapshot.command_control?.capabilities !== undefined ? "Capture results use controller acknowledgements. Clear confirms the map was cleared in memory; storage persistence is unchecked." : "";
+  for (const error of [state.connectionError, state.portsError]) if (error) $("portStatus").textContent += ` · ${error}`;
   $("lastLine").textContent = `Last line: ${formatTime(connection.last_line_at)}`;
   $("rxChip").textContent = formatTime(connection.last_line_at);
   $("bootChip").textContent = formatBoot(telemetry.BOOT);
-  $("svalChip").textContent = telemetry.SVAL === undefined ? "--" : telemetry.SVAL ? "Trusted" : "Untrusted";
-  $("svalChip").style.color = telemetry.SVAL === undefined ? "var(--muted)" : telemetry.SVAL ? "var(--good)" : "var(--warn)";
-  $("infoChip").textContent = telemetry.INFO || "Waiting for telemetry";
+  const trustKnown = typeof telemetry.SVAL === "boolean";
+  $("svalChip").textContent = !trustKnown ? "--" : telemetry.SVAL ? "Trusted" : "Untrusted";
+  if (controllerFeatures(snapshot).current_source === "legacy_raw_host") {
+    const source = sourceStatus(snapshot);
+    $("svalChip").textContent = !source ? "Unknown" : source.settings_fault !== false || !source.commissioned ? "Untrusted" : source.soc === "runtime_estimate" ? "Runtime estimate" : "Untrusted";
+  }
+  $("svalChip").style.color = !trustKnown ? "var(--muted)" : telemetry.SVAL ? "var(--good)" : "var(--warn)";
+  if (controllerFeatures(snapshot).current_source === "legacy_raw_host") $("svalChip").style.color = sourceStatus(snapshot)?.soc === "runtime_estimate" ? "var(--warn)" : "var(--muted)";
+  if (snapshot.derived?.integration?.settings_fault === true || controllerFeatures(snapshot).source_status && sourceStatus(snapshot)?.settings_fault !== false) {
+    $("svalChip").textContent = sourceStatus(snapshot)?.settings_fault === true || snapshot.derived?.integration?.settings_fault === true ? "Untrusted · settings fault" : "Unknown settings health";
+    $("svalChip").style.color = "var(--warn)";
+  }
+  $("infoChip").textContent = connection.disconnecting ? "Disconnecting" : !connection.connected ? "Disconnected" :
+    connection.verified === true ? telemetry.INFO || ["Verified Central", connection.firmware, connection.controller_uid].filter(Boolean).join(" · ") :
+    "Controller unverified · read-only";
 
-  for (const key of ["VPCK", "IPCK", "WPCK", "PSOC", "RCAP", "VCLV", "VCHV", "TCLT", "TCHT", "DCLA", "CCLA", "STAT"]) {
+  for (const key of ["VPCK", "IPCK", "WPCK", "PSOC", "RCAP", "VCLV", "VCHV", "DCLA", "CCLA", "STAT"]) {
     $(key).textContent = formatValue(telemetry[key], units[key]);
   }
   $("PSOC_RING").textContent = formatValue(telemetry.PSOC, "%");
-  const soc = typeof telemetry.PSOC === "number" ? Math.max(0, Math.min(100, telemetry.PSOC)) : 0;
+  const soc = Number.isFinite(telemetry.PSOC) ? Math.max(0, Math.min(100, telemetry.PSOC)) : 0;
   $("socRing").style.setProperty("--soc-angle", `${soc * 3.6}deg`);
   for (const key of ["VCLN", "VCHN", "TCLN", "TCHN"]) {
     $(key).textContent = telemetry[key] ?? "--";
   }
+  const validCells = (derived.cells || []).some(cell => !cell.stale && Number.isInteger(cell.millivolts) && cell.millivolts >= 500 && cell.millivolts <= 5000);
+  if (!validCells) {
+    for (const key of ["VCLV", "VCHV"]) $(key).textContent = "Unavailable";
+    for (const key of ["VCLN", "VCHN"]) $(key).textContent = "--";
+  }
+  // Current Central emits placeholder temperature extrema without a validity contract.
+  for (const key of ["TCLT", "TCHT"]) $(key).textContent = "Unavailable";
+  for (const key of ["TCLN", "TCHN"]) $(key).textContent = "--";
   for (const key of ["VLCK", "ICLK", "TLCK"]) {
     const el = $(key);
     el.textContent = formatValue(telemetry[key]);
-    el.style.color = telemetry[key] ? "var(--bad)" : "var(--good)";
+    el.style.color = typeof telemetry[key] !== "boolean" ? "var(--muted)" : telemetry[key] ? "var(--bad)" : "var(--good)";
   }
 
-  renderBNode(derived.b_node || {});
+  if (controllerFeatures(snapshot).temperature_source === "external") {
+    for (const key of ["TCLT", "TCHT", "TLCK"]) $(key).textContent = "External monitoring";
+    $("TLCK").style.color = "var(--muted)";
+  }
+  syncBNodePolling(snapshot);
+  renderBNode(derived.b_node || {}, snapshot);
+  renderRtc(snapshot);
+  renderCurrent(snapshot);
+  $("capacityValue").textContent = formatValue(telemetry.CAPA, "Ah");
+  $("socValue").textContent = formatValue(telemetry.PSOC, "%");
+  $("currentDebug").textContent = telemetry.CDBG ? JSON.stringify(telemetry.CDBG, null, 2) : "No shunt debug response yet.";
   renderCharts(telemetry, derived.cells || [], updatedAt);
   renderLog(snapshot.raw_log || []);
+  $("writeStatus").textContent = state.recovery.error || (connection.connected && snapshot.command_control?.verified === false ? "Central is unverified. Passive telemetry only; commands and polling are disabled." : state.auth?.role === "viewer" ? "Read-only access" : !connection.connected ? "Disconnected" : snapshot.command_control?.writes_paused ? "Writes paused after an uncertain outcome. Read state, review it, then explicitly acknowledge." : "");
+  applyPermissions();
 }
 
 function setupPageNavigation() {
@@ -168,6 +428,7 @@ function setupPageNavigation() {
       if (page === "telemetry" && state.latest) {
         const telemetry = state.latest.telemetry || {};
         renderCharts(telemetry, state.latest.derived?.cells || [], state.latest.updated_at || {});
+        renderCurrent(state.latest);
       }
     });
   }
@@ -182,20 +443,16 @@ function formatBoot(value) {
 }
 
 function normalizeTemperatureSeries(values) {
-  if (!Array.isArray(values)) return [];
-  const numeric = values.filter((value) => typeof value === "number" && Number.isFinite(value));
-  const looksLikeRawDeciC = numeric.some((value) => Math.abs(value) > 150);
-  return values.map((value) => {
-    if (typeof value !== "number" || !Number.isFinite(value)) return value;
-    return looksLikeRawDeciC ? value / 10 : value;
-  });
+  if (!Array.isArray(values) || ![256, 384].includes(values.length)) return [];
+  // Backend values are already degrees C. Never infer units from a reading.
+  return values.map((value) => Number.isFinite(value) ? value : null);
 }
 
 function renderCharts(telemetry, cells, updatedAt = {}) {
-  const cellValues = cells.map((cell) => cell.millivolts);
+  const cellValues = cells.map((cell) => cell.stale ? null : cell.millivolts);
   markVoltageFreshness(updatedAt.VCEL, cellValues);
   renderAgeChip("voltageAge", updatedAt.VCEL);
-  renderAgeChip("currentAge", updatedAt.ISHN);
+  if (!cells.some(cell => !cell.stale && Number.isInteger(cell.millivolts) && cell.millivolts >= 500 && cell.millivolts <= 5000)) $("voltageAge").textContent = "No valid cells";
   renderAgeChip("tempAge", updatedAt.TEMP);
 
   drawBarChart($("voltageChart"), cellValues, {
@@ -210,17 +467,6 @@ function renderCharts(telemetry, cells, updatedAt = {}) {
     flashAt: state.voltageFlashAt,
   });
 
-  drawBarChart($("currentChart"), telemetry.ISHN || [], {
-    count: 8,
-    min: -400,
-    max: 400,
-    unit: "A",
-    transform: (amps) => (typeof amps === "number" ? amps : null),
-    decimals: 2,
-    xLabel: "Shunt Number",
-    yLabel: "Current",
-  });
-
   const temps = normalizeTemperatureSeries(telemetry.TEMP || []);
   markHeatmapFreshness(updatedAt.TEMP, temps);
   drawHeatmap($("tempHeatmap"), temps, state.heatmapHover);
@@ -228,7 +474,7 @@ function renderCharts(telemetry, cells, updatedAt = {}) {
 }
 
 function renderCellExtremes(cells) {
-  const valid = cells.filter((cell) => Number.isInteger(cell.millivolts) && cell.millivolts > 0);
+  const valid = cells.filter((cell) => !cell.stale && Number.isInteger(cell.millivolts) && cell.millivolts > 0);
   if (!valid.length) {
     $("cellExtremes").textContent = "No valid cell voltages";
     return;
@@ -273,7 +519,7 @@ function schedulePulseRedraw() {
     if (!state.latest) return;
     const telemetry = state.latest.telemetry || {};
     drawHeatmap($("tempHeatmap"), normalizeTemperatureSeries(telemetry.TEMP || []), state.heatmapHover);
-    drawBarChart($("voltageChart"), (state.latest.derived?.cells || []).map((cell) => cell.millivolts), {
+    drawBarChart($("voltageChart"), (state.latest.derived?.cells || []).map((cell) => cell.stale ? null : cell.millivolts), {
       count: 16,
       min: 2.8,
       max: 3.8,
@@ -355,28 +601,35 @@ function drawBarChart(canvas, values, options) {
     const labelY = pad.top + plotH + 12;
     if (i % showEvery === 0) {
       ctx.fillStyle = css("--muted");
-      ctx.fillText(String(i + 1), x + barW / 2, labelY);
+      ctx.fillText(String(i + (options.firstIndex ?? 1)), x + barW / 2, labelY);
     }
 
-    if (value === null || Number.isNaN(value)) continue;
+    if (!Number.isFinite(value)) continue;
     const clamped = Math.max(min, Math.min(max, value));
     const y = pad.top + plotH - ((clamped - min) / (max - min)) * plotH;
     const baseY = min < 0 && max > 0 ? zeroY : pad.top + plotH;
+    const held = options.held?.[i] === true;
     if (value === 0) {
-      ctx.fillStyle = css("--bad");
+      ctx.fillStyle = css(held ? "--muted" : "--bad");
       ctx.fillRect(x, baseY - 2, barW, 3);
+      if (held) {
+        ctx.font = "12px Segoe UI, Arial, sans-serif";
+        ctx.fillText(value.toFixed(options.decimals), x + barW / 2, baseY - 18);
+        ctx.fillText("held", x + barW / 2, baseY - 32);
+      }
       continue;
     }
-    ctx.fillStyle = css("--chart-fill");
+    ctx.fillStyle = css(held ? "--muted" : "--chart-fill");
     ctx.fillRect(x, Math.min(y, baseY), barW, Math.max(2, Math.abs(baseY - y)));
     const pulse = pulseStrength(options.flashAt?.get(i));
     if (pulse > 0) {
       ctx.fillStyle = `rgba(255, 255, 255, ${0.42 * pulse})`;
       ctx.fillRect(x - 2, Math.min(y, baseY) - 2, barW + 4, Math.max(5, Math.abs(baseY - y) + 4));
     }
-    ctx.fillStyle = css("--chart-blue");
+    ctx.fillStyle = css(held ? "--muted" : "--chart-blue");
     ctx.font = "12px Segoe UI, Arial, sans-serif";
     ctx.fillText(value.toFixed(options.decimals), x + barW / 2, Math.min(y, baseY) - 18);
+    if (held) ctx.fillText("held", x + barW / 2, Math.min(y, baseY) - 32);
   }
 
   ctx.save();
@@ -396,7 +649,7 @@ function heatmapModel(canvas, temps) {
   const cols = 16;
   const rows = 16;
   const pad = { left: 48, right: 12, top: 20, bottom: 34 };
-  const sourceStride = temps.length >= cols * 24 ? 24 : rows;
+  const sourceStride = temps.length === cols * 24 ? 24 : temps.length === cols * rows ? rows : null;
   const plotW = canvas.width - pad.left - pad.right;
   const plotH = canvas.height - pad.top - pad.bottom;
   return {
@@ -488,7 +741,7 @@ function resizeCanvasToDisplaySize(canvas) {
 }
 
 function heatmapTempIndex(stack, sensor, sourceStride) {
-  return stack * sourceStride + sensor;
+  return sourceStride === null ? -1 : stack * sourceStride + sensor;
 }
 
 function heatmapPointFromEvent(canvas, event, temps) {
@@ -677,19 +930,37 @@ function tempStatus(value) {
   return "Hot";
 }
 
-function renderBNode(bnode) {
+function renderBNode(bnode, snapshot = state.latest || {}) {
   const capture = bnode.capture || {};
   const debug = bnode.debug || {};
   const order = bnode.order || [];
 
-  $("captureStatus").textContent =
-    capture.active === undefined ? capture.event || "--" : capture.active ? "Capturing" : "Stopped";
-  $("captureStatus").className = `pill ${capture.active ? "good" : ""}`;
+  const connected = state.bnode.enabled && controllerFeatures(snapshot).capture;
+  const currentConnection = (key) => {
+    const at = snapshot.updated_at?.[key];
+    return connected && typeof at === "string" &&
+      (!snapshot.connection?.last_connected_at || at >= snapshot.connection.last_connected_at);
+  };
+  const needsStatus = capture.error_at && (!capture.status_at || new Date(capture.error_at).getTime() > new Date(capture.status_at).getTime());
+  const statusKnown = currentConnection("BCAP") && typeof capture.active === "boolean" && !needsStatus;
+  $("captureStatus").textContent = !connected ? "Disconnected" : !statusKnown ? "Awaiting status" : capture.active ? "Capturing" : "Stopped";
+  $("captureStatus").className = `pill ${statusKnown && capture.active ? "good" : ""}`;
   $("capturedCount").textContent = capture.captured_count ?? "--";
   $("liveCount").textContent = capture.live_count ?? (debug.live ? debug.live.length : "--");
   $("tempFrames").textContent = debug.temp ?? "--";
   $("voltFrames").textContent = debug.volt ?? "--";
   $("liveNodes").textContent = Array.isArray(debug.live) && debug.live.length ? debug.live.join(", ") : "--";
+  $("captureError").textContent = [(currentConnection("BCAP") && capture.error), state.bnode.refreshError].filter(Boolean).join(" · ");
+  $("captureUpdate").textContent = currentConnection("BCAP") ? `Controller status: ${ageText(snapshot.updated_at.BCAP)}` : "Waiting for controller status.";
+  if (!connected) $("captureMessage").textContent = "";
+  const liveAt = capture.status_at || snapshot.updated_at?.BCAP;
+  const liveAge = Date.now() - new Date(liveAt).getTime();
+  const allLive = statusKnown && liveAge >= 0 && liveAge <= 6000 && capture.live_count === 16;
+  for (const button of document.querySelectorAll("[data-action]")) {
+    button.disabled = !connected || state.bnode.actionBusy ||
+      button.dataset.action === "start_capture" && (!allLive || capture.active === true);
+  }
+  $("refreshCapture").disabled = !connected;
 
   const container = $("bOrder");
   container.innerHTML = "";
@@ -700,10 +971,21 @@ function renderBNode(bnode) {
     div.innerHTML = `<span>Slot ${index + 1}</span><strong>${value === null || value === undefined ? "-" : value}</strong>`;
     container.appendChild(div);
   }
+  applyPermissions();
 }
 
 function renderLog(log) {
-  const logToRender = state.viewLog || log;
+  // Find the overlap with the cleared tail, including duplicate lines and ring rollover.
+  let start = 0;
+  if (state.logBaseline.length) {
+    const key = row => JSON.stringify(row);
+    const old = state.logBaseline.map(key);
+    const incoming = log.map(key);
+    for (let count = Math.min(old.length, incoming.length); count > 0; count -= 1) {
+      if (old.slice(-count).every((value, index) => value === incoming[index])) { start = count; break; }
+    }
+  }
+  const logToRender = state.viewLog || log.slice(start);
   const container = $("rawLog");
   container.innerHTML = "";
   for (const row of logToRender.slice(-170)) {
@@ -723,18 +1005,41 @@ function escapeHtml(text) {
   });
 }
 
+function clearLogView() {
+  state.logBaseline = [...(state.latest?.raw_log || [])];
+  state.viewLog = null;
+  renderLog(state.latest?.raw_log || []);
+}
+
 function selectedPort() {
   return $("manualPort").value.trim() || $("portSelect").value;
 }
 
 function connectWebSocket() {
+  if (!state.auth?.authenticated) return;
+  const epoch = state.sessionEpoch;
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${protocol}://${window.location.host}/ws`);
+  state.socket = ws;
+  ws.onopen = () => { if (epoch !== state.sessionEpoch || ws !== state.socket) return; state.bnode.wsConnected = true; if (state.latest) syncBNodePolling(state.latest); };
   ws.onmessage = (event) => {
-    state.viewLog = null;
-    render(JSON.parse(event.data));
+    if (epoch !== state.sessionEpoch || ws !== state.socket) return;
+    receiveSnapshot(JSON.parse(event.data));
   };
-  ws.onclose = () => setTimeout(connectWebSocket, 1000);
+  ws.onclose = async (event) => {
+    if (epoch !== state.sessionEpoch || ws !== state.socket) return;
+    state.bnode.wsConnected = false;
+    stopBNodePolling();
+    if (state.latest) renderBNode(state.latest.derived?.b_node || {}, state.latest);
+    if (state.latest) renderRtc(state.latest);
+    clearAccount(event.code === 4401 || event.code === 4403 ? "Session expired or access changed. Log in again." : "Live connection lost. Log in again to resume.");
+  };
+}
+
+function receiveSnapshot(snapshot) {
+  state.streamRevision += 1;
+  state.viewLog = null;
+  render(snapshot);
 }
 
 function applyTheme() {
@@ -747,15 +1052,503 @@ function applyTheme() {
 function refreshAgeChips() {
   const updatedAt = state.latest?.updated_at || {};
   renderAgeChip("voltageAge", updatedAt.VCEL);
-  renderAgeChip("currentAge", updatedAt.ISHN);
+  if (state.latest && !(state.latest.derived?.cells || []).some(cell => !cell.stale)) $("voltageAge").textContent = "No valid cells";
   renderAgeChip("tempAge", updatedAt.TEMP);
+  if (state.latest) { renderProfile(state.latest); renderCurrent(state.latest); }
+  if (state.latest) renderBNode(state.latest.derived?.b_node || {}, state.latest);
+  if (state.latest) renderRtc(state.latest);
+  applyPermissions();
+}
+
+function utcTime(epoch) {
+  return Number.isInteger(epoch) && epoch > 0 && epoch <= 4102444799 ?
+    new Date(epoch * 1000).toISOString().replace(".000Z", " UTC").replace("T", " ") : "Unavailable";
+}
+
+function rtcStatusView(snapshot, now = Date.now()) {
+  const recent = (key) => {
+    const at = snapshot.updated_at?.[key];
+    const age = now - new Date(at).getTime();
+    return state.bnode.enabled && snapshot.connection?.connected === true && typeof at === "string" &&
+      (!snapshot.connection.last_connected_at || new Date(at).getTime() >= new Date(snapshot.connection.last_connected_at).getTime()) &&
+      Number.isFinite(age) && age >= 0 && age <= 6000;
+  };
+  const status = snapshot.telemetry?.RTCS;
+  const fieldsValid = status && typeof status === "object" &&
+    ["present", "valid", "lost"].every(key => typeof status[key] === "boolean") &&
+    ["saved", "age", "maxage"].every(key => Number.isSafeInteger(status[key])) &&
+    status.saved >= 0 && status.saved <= 4294967295 && status.age >= -1 && status.maxage > 0 &&
+    ["reason", "restore"].every(key => typeof status[key] === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(status[key]));
+  const error = snapshot.derived?.rtc?.error;
+  const available = recent("RTCT") && recent("RTCS") && fieldsValid && !error && Number.isInteger(snapshot.telemetry.RTCT);
+  const clockValid = available && status.present && status.valid && !status.lost &&
+    snapshot.telemetry.RTCT >= 1577836800 && snapshot.telemetry.RTCT <= 4102444799;
+  return { available, clockValid, status, epoch: snapshot.telemetry?.RTCT };
+}
+
+function renderRtc(snapshot) {
+  const control = state.rtc;
+  const connectionKey = snapshot.connection?.last_connected_at || snapshot.connection?.port || "";
+  if (connectionKey !== control.connectionKey) {
+    control.connectionKey = connectionKey;
+    control.pending = null;
+    control.error = "";
+    control.lastErrorAt = null;
+    control.message = "";
+  }
+  if (!state.bnode.enabled) {
+    control.pending = null;
+    control.message = "";
+  }
+  const controllerError = snapshot.derived?.rtc;
+  if (state.bnode.enabled && controllerError?.error && controllerError.error_at !== control.lastErrorAt &&
+      (!snapshot.connection?.last_connected_at || new Date(controllerError.error_at).getTime() >= new Date(snapshot.connection.last_connected_at).getTime())) {
+    control.error = controllerError.error;
+    control.lastErrorAt = controllerError.error_at;
+    control.pending = null;
+    control.message = "RTC request was not confirmed. Review the controller error.";
+  }
+  const view = rtcStatusView(snapshot);
+  $("rtcTime").textContent = view.clockValid ? utcTime(view.epoch) : "Unavailable";
+  $("rtcStatus").textContent = !view.available ? "Unavailable" : !view.status.present ? "Missing RTC" :
+    view.status.lost ? "Lost clock / invalid" : !view.clockValid ? `Invalid clock (${view.status.reason})` : `Valid (${view.status.reason})`;
+  $("rtcSaved").textContent = view.available ? utcTime(view.status.saved) : "Unavailable";
+  $("rtcSavedAge").textContent = view.available && view.status.age >= 0 ? `${view.status.age} s` : "Unavailable";
+  $("rtcMaxAge").textContent = view.available ? `${view.status.maxage} s (${(view.status.maxage / 3600).toFixed(1)} hours)` : "Unavailable";
+  $("rtcRestore").textContent = view.available ? view.status.restore.replaceAll("_", " ") : "Unavailable";
+  $("rtcReceipt").textContent = view.available ? `RTC telemetry received ${ageText(snapshot.updated_at.RTCS)}.` : "RTC telemetry unavailable: disconnected, stale, or malformed.";
+  const fault = view.available && !view.clockValid ? `RTC unavailable: ${view.status.reason}.` : "";
+  $("rtcMessage").textContent = control.message;
+  $("rtcError").textContent = [control.error, fault].filter(Boolean).join(" · ");
+  $("readRtc").disabled = !state.bnode.enabled || control.busy;
+  $("setRtc").disabled = !state.bnode.enabled || control.busy;
+  applyPermissions();
+}
+
+async function requestRtc(kind) {
+  const control = state.rtc;
+  const sessionEpoch = state.sessionEpoch;
+  if (!state.bnode.enabled || control.busy) return;
+  const epoch = Math.floor(Date.now() / 1000);
+  if (kind === "set" && (epoch < 1577836800 || epoch > 4102444799)) {
+    control.error = "Computer clock is outside the supported UTC range (2020–2099).";
+    renderRtc(state.latest || {});
+    return;
+  }
+  control.busy = true;
+  control.error = "";
+  const connectionEpoch = state.bnode.epoch;
+  control.pending = { kind, epoch, at: Date.now(), previous: { ...(state.latest?.updated_at || {}) } };
+  control.message = kind === "set" ? "RTC setting requested; waiting for broker outcome." : "Reading RTC status; waiting for controller response.";
+  if (state.latest) renderRtc(state.latest);
+  try {
+    const commands = kind === "set" ? [`SET+RTCT=${epoch}`, "GET+RTCS"] : ["GET+RTCT", "GET+RTCS"];
+    for (const command of commands) {
+      const result = await enqueueBNodeRequest("/api/command", { command }, connectionEpoch);
+      if (sessionEpoch !== state.sessionEpoch || connectionEpoch !== state.bnode.epoch) return;
+      if (result === null) break;
+      if (result?.operation) {
+        control.pending = null;
+        control.message = result.operation.detail;
+      }
+    }
+    if (state.latest?.command_control) control.pending = null;
+  } catch (error) {
+    if (sessionEpoch === state.sessionEpoch && connectionEpoch === state.bnode.epoch) {
+      control.error = error.message;
+      control.pending = null;
+      control.message = "RTC outcome was not confirmed. Review the action result and read current state.";
+    }
+  } finally {
+    if (sessionEpoch === state.sessionEpoch && connectionEpoch === state.bnode.epoch) {
+      control.busy = false;
+      if (state.latest) renderRtc(state.latest);
+    }
+  }
+}
+
+function stopBNodePolling() {
+  const capture = state.bnode;
+  capture.enabled = false;
+  capture.epoch += 1;
+  clearTimeout(capture.timer);
+  capture.timer = null;
+  capture.pendingRefresh = false;
+  capture.actionPending = null;
+  capture.actionBusy = capture.inFlight = false;
+  capture.queue = Promise.resolve();
+  state.rtc.busy = false;
+}
+
+function syncBNodePolling(snapshot) {
+  const capture = state.bnode;
+  const connected = snapshot.connection?.connected === true && capture.wsConnected !== false && !capture.disconnecting;
+  const bcap = snapshot.derived?.b_node?.capture || {};
+  const signature = `${bcap.event_at || ""}/${bcap.error_at || ""}/${snapshot.updated_at?.BCLR || ""}`;
+  if (!connected) {
+    if (capture.enabled) stopBNodePolling();
+    return;
+  }
+  if (!capture.enabled) {
+    capture.enabled = true;
+    capture.epoch += 1;
+    capture.eventSignature = signature;
+    if (!snapshot.command_control?.server_polling) requestBNodeRefresh();
+  } else if (signature !== capture.eventSignature) {
+    capture.eventSignature = signature;
+    if (!snapshot.command_control?.server_polling) requestBNodeRefresh();
+  }
+}
+
+function enqueueBNodeRequest(path, body, epoch = state.bnode.epoch) {
+  const sessionEpoch = state.sessionEpoch;
+  const run = state.bnode.queue.catch(() => {}).then(() => {
+    if (sessionEpoch !== state.sessionEpoch || !state.bnode.enabled || epoch !== state.bnode.epoch) return null;
+    return api(path, { method: "POST", body: JSON.stringify(body) });
+  });
+  state.bnode.queue = run.catch(() => {});
+  return run;
+}
+
+function requestBNodeRefresh(delay = 0) {
+  const capture = state.bnode;
+  if (!capture.enabled || !controllerFeatures().capture || state.latest?.command_control?.verified === false) return;
+  if (state.auth && !["operator", "admin"].includes(state.auth.role)) return;
+  if (capture.inFlight) { capture.pendingRefresh = true; return; }
+  clearTimeout(capture.timer);
+  capture.timer = setTimeout(refreshBNodeStatus, Math.max(delay, 1000 - (Date.now() - capture.lastRefreshAt)));
+}
+
+async function refreshBNodeStatus() {
+  const capture = state.bnode;
+  capture.timer = null;
+  if (!capture.enabled || capture.inFlight) return;
+  const epoch = capture.epoch;
+  capture.inFlight = true;
+  capture.pendingRefresh = false;
+  capture.lastRefreshAt = Date.now();
+  try {
+    for (const command of ["GET+BCAP", "GET+BDBG", "GET+BORD"]) {
+      const result = await enqueueBNodeRequest("/api/command", { command }, epoch);
+      if (result === null) break;
+    }
+    if (epoch === capture.epoch) capture.refreshError = "";
+  } catch (error) {
+    if (epoch === capture.epoch) capture.refreshError = `Status refresh failed: ${error.message}`;
+  } finally {
+    if (epoch !== capture.epoch) return;
+    capture.inFlight = false;
+    if (capture.enabled && !state.latest?.command_control?.server_polling) requestBNodeRefresh(capture.pendingRefresh ? 0 : 3000);
+    if (state.latest && epoch === capture.epoch) renderBNode(state.latest.derived?.b_node || {}, state.latest);
+  }
+}
+
+async function sendBNodeAction(action) {
+  const capture = state.bnode;
+  if (!capture.enabled || capture.actionBusy) return;
+  capture.actionBusy = true;
+  const epoch = capture.epoch;
+  if (["start_capture", "stop_capture", "clear_order"].includes(action)) {
+    capture.actionPending = { action, at: new Date().toISOString(),
+      previousEventAt: state.latest?.derived?.b_node?.capture?.event_at,
+      previousClearAt: state.latest?.updated_at?.BCLR };
+    $("captureMessage").textContent = "Waiting for broker outcome.";
+  }
+  if (state.latest) renderBNode(state.latest.derived?.b_node || {}, state.latest);
+  try {
+    const result = await enqueueBNodeRequest("/api/b-node", { action }, epoch);
+    if (epoch !== capture.epoch) return;
+    if (result?.operation) {
+      capture.actionPending = null;
+      $("captureMessage").textContent = result.operation.detail;
+    }
+    if (!state.latest?.command_control?.server_polling) requestBNodeRefresh();
+  } catch (error) {
+    if (epoch === capture.epoch) {
+      capture.actionPending = null;
+      capture.refreshError = error.message;
+      $("captureMessage").textContent = "Outcome was not confirmed. Review the action result and refresh controller status.";
+    }
+  } finally {
+    if (epoch !== capture.epoch) return;
+    capture.actionBusy = false;
+    if (state.latest) renderBNode(state.latest.derived?.b_node || {}, state.latest);
+  }
+}
+
+function currentReadings(snapshot, now = Date.now()) {
+  const recent = (key) => {
+    const at = snapshot.updated_at?.[key];
+    const age = now - new Date(at).getTime();
+    return snapshot.connection?.connected === true && snapshot.connection?.disconnecting !== true && typeof at === "string" &&
+      (!snapshot.connection?.last_connected_at || at >= snapshot.connection.last_connected_at) &&
+      Number.isFinite(age) && age >= 0 && age <= 2000;
+  };
+  const shunts = Array.isArray(snapshot.derived?.shunts) ? snapshot.derived.shunts : [];
+  const source = sourceStatus(snapshot, now);
+  const settingsOk = source ? source.settings_fault === false : !controllerFeatures(snapshot).source_status && snapshot.derived?.integration?.settings_fault !== true;
+  if (controllerFeatures(snapshot).current_source === "legacy_raw_host") {
+    const source = sourceStatus(snapshot, now);
+    return Array.from({ length: 8 }, (_, index) => ({address:index,
+      raw: settingsOk && source?.cfresh === true && source?.commissioned === true && source.shunt === index && recent("CFRESH") && recent("ISHN") && shunts[index]?.raw_fresh === true && Number.isFinite(shunts[index]?.raw_amps) ? shunts[index].raw_amps : null}));
+  }
+  const cumulativeRecent = settingsOk && recent("CFRESH") && recent("ISHN");
+  const instantRecent = settingsOk && recent("IFRESH") && recent("IINS");
+  return Array.from({ length: 8 }, (_, index) => {
+    const shunt = shunts[index] || {};
+    return {
+      address: index,
+      cumulative: cumulativeRecent && shunt.cumulative_fresh === true && Number.isFinite(shunt.cumulative_amps) ? shunt.cumulative_amps : null,
+      instant: instantRecent && shunt.instant_fresh === true && Number.isFinite(shunt.instant_amps) ? shunt.instant_amps : null,
+    };
+  });
+}
+
+function heldCurrentAge(at) {
+  const age = Date.now() - new Date(at).getTime();
+  if (!Number.isFinite(age) || age < 0) return "age unknown";
+  return age < 1000 ? "<1s old" : ageText(at);
+}
+
+function displayedCurrent(snapshot, now = Date.now()) {
+  const live = currentReadings(snapshot, now);
+  const connection = snapshot.connection || {};
+  if (connection.connected !== true || connection.disconnecting === true || state.bnode.disconnecting || snapshot.command_control?.verified === false) {
+    state.currentHold = null;
+    return live.map(reading => ({ ...reading, raw: null, cumulative: null, instant: null }));
+  }
+  const key = JSON.stringify([state.sessionEpoch, connection.port, connection.last_connected_at,
+    snapshot.command_control?.generation, snapshot.command_control?.verified, snapshot.command_control?.measurement_revision, snapshot.profile?.name, controllerFeatures(snapshot).current_source]);
+  if (state.currentHold?.key !== key) state.currentHold = { key, channels: Array.from({ length: 8 }, () => ({})) };
+  return live.map(reading => {
+    const display = { ...reading };
+    const saved = state.currentHold.channels[reading.address];
+    const streams = controllerFeatures(snapshot).current_source === "legacy_raw_host" ? [["raw", "ISHN"]] : [["cumulative", "ISHN"], ["instant", "IINS"]];
+    for (const [stream, field] of streams) {
+      const value = reading[stream];
+      if (value !== null) saved[stream] = { value, at: snapshot.updated_at[field] };
+      display[`${stream}Held`] = value === null && !!saved[stream];
+      display[`${stream}At`] = saved[stream]?.at;
+      if (display[`${stream}Held`]) display[stream] = saved[stream].value;
+    }
+    return display;
+  });
+}
+
+function renderCurrent(snapshot) {
+  // Held values exist only in this browser display cache; live availability stays strict.
+  const readings = displayedCurrent(snapshot);
+  const raw = controllerFeatures(snapshot).current_source === "legacy_raw_host";
+  const primary = raw ? "raw" : "cumulative";
+  const held = readings.filter(shunt => shunt[`${primary}Held`]);
+  if (held.length) {
+    const oldest = held.map(shunt => shunt[`${primary}At`]).sort()[0];
+    $("currentAge").textContent = `Held · ${heldCurrentAge(oldest)}`;
+    $("currentAge").className = "age-chip stale";
+  } else if (readings.some(shunt => shunt[primary] !== null)) {
+    renderAgeChip("currentAge", snapshot.updated_at?.ISHN);
+  } else {
+    $("currentAge").textContent = "Unavailable";
+    $("currentAge").className = "age-chip stale";
+  }
+  drawBarChart($("currentChart"), readings.map(shunt => shunt[primary]), {
+    count: 8,
+    firstIndex: 0,
+    min: -400,
+    max: 400,
+    unit: "A",
+    transform: amps => Number.isFinite(amps) ? amps : null,
+    decimals: 2,
+    held: readings.map(shunt => shunt[`${primary}Held`] === true),
+    xLabel: "Shunt Address",
+    yLabel: raw ? "Raw-shunt current" : "Cumulative current",
+  });
+  const body = $("shuntReadings");
+  body.replaceChildren();
+  for (const shunt of readings) {
+    const row = document.createElement("tr");
+    const address = document.createElement("td");
+    address.textContent = shunt.address;
+    row.appendChild(address);
+    for (const stream of (raw ? ["raw"] : ["cumulative", "instant"])) {
+      const cell = document.createElement("td");
+      const value = shunt[stream];
+      const isHeld = shunt[`${stream}Held`];
+      const status = isHeld ? `held · ${heldCurrentAge(shunt[`${stream}At`])}` : "fresh";
+      cell.textContent = value !== null ? `${value.toFixed(3)} A · ${status}` : "Stale / unavailable";
+      if (isHeld) cell.className = "muted";
+      row.appendChild(cell);
+    }
+    body.appendChild(row);
+  }
+}
+
+function renderPackSettings(snapshot) {
+  const features = controllerFeatures(snapshot);
+  $("packConfiguration").hidden = !features.pack_config && !features.direction;
+  $("geometryForm").hidden = !features.pack_config;
+  $("directionForm").hidden = !features.direction;
+  const draftKey = JSON.stringify([state.sessionEpoch, snapshot.connection?.last_connected_at, snapshot.command_control?.generation, snapshot.profile?.name]);
+  if (state.configDraftKey !== draftKey) {
+    state.configDraftKey = draftKey;
+    state.configEdited.clear();
+    for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
+  }
+  const currentConnection = key => snapshot.updated_at?.[key] && (!snapshot.connection?.last_connected_at || snapshot.updated_at[key] >= snapshot.connection.last_connected_at);
+  const config = currentConnection("PCFG") ? snapshot.telemetry?.PCFG : null;
+  $("capacityForm").hidden = features.pack_config === true && config?.known === true;
+  $("packGeometryStatus").textContent = !config ? "Controller geometry unavailable." : config.known ? `Controller: ${config.cell} Ah per cell · ${config.series}S${config.parallel}P · ${config.pack} Ah pack` : `Controller geometry unknown · ${config.pack} Ah capacity`;
+  if (config?.known) {
+    if (!state.configEdited.has("cellCapacityInput") && !$("cellCapacityInput").value) $("cellCapacityInput").value = String(config.cell);
+    if (!state.configEdited.has("parallelInput") && !$("parallelInput").value) $("parallelInput").value = String(config.parallel);
+  }
+  const direction = currentConnection("SDIR") ? snapshot.telemetry?.SDIR : null;
+  $("shuntDirectionStatus").textContent = direction === 0 ? "Controller direction: normal" : direction === 1 ? "Controller direction: reversed" : "Controller direction unavailable.";
+  if (!state.configEdited.has("shuntDirection") && !$("shuntDirection").value && (direction === 0 || direction === 1)) $("shuntDirection").value = String(direction);
+  renderPackPreview();
+}
+
+function geometryValid() {
+  const cell = Number($("cellCapacityInput").value), parallel = Number($("parallelInput").value);
+  return Number.isInteger(cell) && cell >= 1 && cell <= 2000 && Number.isInteger(parallel) && parallel >= 1 && parallel <= 64 && cell * parallel <= 2000;
+}
+
+function renderPackPreview() {
+  const cell = Number($("cellCapacityInput").value), parallel = Number($("parallelInput").value);
+  const valid = geometryValid();
+  $("packCapacityPreview").textContent = valid ? `Preview: ${cell} × ${parallel} = ${cell * parallel} Ah. Series count does not multiply Ah.` : "Enter whole cell Ah and parallel count; pack capacity must be at most 2000 Ah.";
+  applyPermissions();
+}
+
+async function sendPackCommand(command, readback) {
+  if (state.configBusy) return;
+  const epoch = state.sessionEpoch;
+  state.configBusy = true;
+  $("currentControlError").textContent = "";
+  applyPermissions();
+  try {
+    const result = await api("/api/command", {method:"POST", body:JSON.stringify({command})});
+    if (epoch !== state.sessionEpoch) return;
+    $("currentControlError").textContent = result.operation?.detail || "Waiting for controller result.";
+    await api("/api/command", {method:"POST", body:JSON.stringify({command:readback})});
+    const snapshot = await api("/api/state");
+    if (epoch === state.sessionEpoch) render(snapshot);
+  } catch (error) {
+    if (epoch === state.sessionEpoch) $("currentControlError").textContent = error.message;
+  } finally {
+    if (epoch === state.sessionEpoch) { state.configBusy = false; applyPermissions(); }
+  }
+}
+
+async function sendCurrentCommand(command) {
+  const epoch = state.sessionEpoch;
+  $("currentControlError").textContent = "";
+  try {
+    const result = await api("/api/command", { method: "POST", body: JSON.stringify({ command }) });
+    if (epoch !== state.sessionEpoch) return;
+    $("currentControlError").textContent = result.operation?.detail || "Waiting for controller observation.";
+  } catch (error) {
+    if (epoch === state.sessionEpoch) $("currentControlError").textContent = error.message;
+  }
+}
+
+async function changeSerialConnection(action, port = "") {
+  if (state.connectionBusy) return;
+  const epoch = state.sessionEpoch;
+  state.connectionBusy = true;
+  state.connectionError = "";
+  if (action === "disconnect") {
+    state.bnode.disconnecting = true;
+    stopBNodePolling();
+  } else {
+    state.bnode.disconnecting = false;
+  }
+  applyPermissions();
+  let accepted = false;
+  try {
+    await api(`/api/${action}`, { method: "POST", body: JSON.stringify(action === "connect" ? { port } : {}) });
+    accepted = true;
+    // A fast close can publish its final WS state before HTTP 202 arrives.
+    // Re-read state instead of installing that intermediate acknowledgement.
+    const snapshot = await api("/api/state");
+    if (epoch === state.sessionEpoch) render(snapshot);
+  } catch (error) {
+    if (epoch !== state.sessionEpoch) return;
+    state.connectionError = `${action === "disconnect" ? "Disconnect" : "Connect"} ${accepted ? "requested; state refresh failed" : "failed"}: ${error.message}`;
+    // Recheck actual backend state; never assume failed HTTP means the native
+    // connection closed, nor leave the browser's local disconnect flag stuck.
+    try {
+      const snapshot = await api("/api/state");
+      if (epoch === state.sessionEpoch) render(snapshot);
+    } catch (_) { /* Keep last known backend state and the visible request error. */ }
+  } finally {
+    if (epoch === state.sessionEpoch) {
+      state.connectionBusy = false;
+      state.bnode.disconnecting = state.latest?.connection?.disconnecting === true;
+      if (state.latest) render(state.latest);
+      applyPermissions();
+    }
+  }
 }
 
 async function boot() {
   applyTheme();
-  await refreshPorts();
-  render(await api("/api/state"));
-  connectWebSocket();
+  $("loginForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (state.loginBusy) return;
+    state.loginBusy = true;
+    try {
+      if (state.logoutPending) await state.logoutPending.catch(() => {});
+      state.auth = await api("/api/auth");
+      const account = await api("/api/login", { method: "POST", body: JSON.stringify({ name: $("loginName").value, password: $("loginPassword").value }) });
+      $("loginPassword").value = "";
+      await startAccount(account);
+    } catch (error) { $("loginError").textContent = error.message; }
+    finally { state.loginBusy = false; }
+  });
+  $("logout").addEventListener("click", async () => {
+    if (state.logoutPending) return;
+    const epoch = state.sessionEpoch;
+    state.logoutPending = api("/api/logout", {method: "POST"});
+    try { await state.logoutPending; } catch (_) { /* Local data still clears on logout failure. */ } finally {
+      if (epoch === state.sessionEpoch) clearAccount();
+      state.logoutPending = null;
+    }
+  });
+  for (const action of ["reconcile", "acknowledge"]) $(action).addEventListener("click", async () => {
+    if (state.recovery.busy) return;
+    const epoch = state.sessionEpoch;
+    state.recovery.busy = true; state.recovery.error = "";
+    applyPermissions();
+    try {
+      const result = await api(`/api/${action}`, {method: "POST"});
+      if (epoch !== state.sessionEpoch) return;
+      for (const operation of result.operations || []) showOperation(operation);
+      if (action === "reconcile") {
+        for (const initial of result.operations) {
+          let op = initial;
+          while (op.status === "pending") {
+            await new Promise(resolve => setTimeout(resolve, 200));
+            if (epoch !== state.sessionEpoch) return;
+            op = (await api(`/api/operations/${op.id}`)).operation;
+            if (epoch !== state.sessionEpoch) return;
+            showOperation(op);
+          }
+          if (op.status !== "confirmed") throw new Error(`${op.command}: ${op.status}: ${op.detail}`);
+        }
+      }
+      const snapshot = await api("/api/state");
+      if (epoch === state.sessionEpoch) render(snapshot);
+    } catch (error) { if (epoch === state.sessionEpoch) state.recovery.error = error.message; }
+    finally {
+      if (epoch === state.sessionEpoch) {
+        state.recovery.busy = false;
+        if (state.latest) render(state.latest);
+        else $("writeStatus").textContent = state.recovery.error;
+        applyPermissions();
+      }
+    }
+  });
   setInterval(refreshAgeChips, 1000);
 
   setupPageNavigation();
@@ -764,45 +1557,65 @@ async function boot() {
     applyTheme();
   });
   setupHeatmapInteraction();
+  $("geometryForm").addEventListener("submit", event => {
+    event.preventDefault();
+    sendPackCommand(`SET+PCFG=${$("cellCapacityInput").value}:16:${$("parallelInput").value}`, "GET+PCFG");
+  });
+  $("directionForm").addEventListener("submit", event => {
+    event.preventDefault();
+    sendPackCommand(`SET+SDIR=${$("shuntDirection").value}`, "GET+SDIR");
+  });
+  for (const id of ["cellCapacityInput", "parallelInput"]) $(id).addEventListener("input", () => { state.configEdited.add(id); renderPackPreview(); });
+  $("shuntDirection").addEventListener("change", () => state.configEdited.add("shuntDirection"));
+  $("capacityForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendCurrentCommand(`SET+CAPA=${$("capacityInput").value}`);
+  });
+  $("socForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendCurrentCommand(`SET+PSOC=${Math.round(Number($("socInput").value) * 100)}`);
+  });
+  for (const button of document.querySelectorAll("[data-command]")) {
+    button.addEventListener("click", () => sendCurrentCommand(button.dataset.command));
+  }
   $("refreshPorts").addEventListener("click", refreshPorts);
   $("connect").addEventListener("click", async () => {
     const port = selectedPort();
     if (!port) return;
-    render(await api("/api/connect", { method: "POST", body: JSON.stringify({ port }) }));
+    await changeSerialConnection("connect", port);
   });
   $("disconnect").addEventListener("click", async () => {
-    render(await api("/api/disconnect", { method: "POST" }));
+    await changeSerialConnection("disconnect");
   });
-  $("clearLog").addEventListener("click", () => {
-    state.viewLog = [];
-    renderLog([]);
-  });
+  $("clearLog").addEventListener("click", clearLogView);
+  $("portSelect").addEventListener("change", () => { state.portEdited = true; $("manualPort").value = ""; });
+  $("manualPort").addEventListener("input", () => { state.portEdited = true; });
   $("commandForm").addEventListener("submit", async (event) => {
     event.preventDefault();
+    const epoch = state.sessionEpoch;
+    const command = $("commandInput").value;
     $("commandError").textContent = "";
     try {
       await api("/api/command", {
         method: "POST",
-        body: JSON.stringify({ command: $("commandInput").value }),
+        body: JSON.stringify({ command }),
       });
-      $("commandInput").value = "";
+      if (epoch === state.sessionEpoch && $("commandInput").value === command) $("commandInput").value = "";
     } catch (error) {
-      $("commandError").textContent = error.message;
+      if (epoch === state.sessionEpoch) $("commandError").textContent = error.message;
     }
   });
   for (const button of document.querySelectorAll("[data-action]")) {
-    button.addEventListener("click", async () => {
-      $("commandError").textContent = "";
-      try {
-        await api("/api/b-node", {
-          method: "POST",
-          body: JSON.stringify({ action: button.dataset.action }),
-        });
-      } catch (error) {
-        $("commandError").textContent = error.message;
-      }
-    });
+    button.addEventListener("click", () => sendBNodeAction(button.dataset.action));
   }
+  $("refreshCapture").addEventListener("click", () => requestBNodeRefresh());
+  $("readRtc").addEventListener("click", () => requestRtc("read"));
+  $("setRtc").addEventListener("click", () => requestRtc("set"));
+  try {
+    state.auth = await api("/api/auth");
+    if (state.auth.authenticated) await startAccount(state.auth);
+    else $("loginError").textContent = state.auth.setup_required ? "Create the first Admin with the local server.manage CLI." : "";
+  } catch (error) { $("loginError").textContent = `Startup failed: ${error.message}. Try logging in again.`; }
 }
 
 boot().catch((error) => {

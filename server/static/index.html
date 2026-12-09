@@ -6,15 +6,24 @@
     <title>LE BMS Central V2 Bring-up</title>
     <link rel="icon" type="image/png" href="/static/le_logo.png" />
     <link rel="apple-touch-icon" href="/static/le_logo.png" />
-    <link rel="stylesheet" href="/static/styles.css?v=6" />
+    <link rel="stylesheet" href="/static/styles.css?v=11" />
   </head>
   <body>
-    <main class="app">
+    <section id="loginPanel" class="login-panel">
+      <h1>Central V2 login</h1>
+      <form id="loginForm">
+        <label>Username <input id="loginName" autocomplete="username" required /></label>
+        <label>Passphrase <input id="loginPassword" type="password" autocomplete="current-password" required /></label>
+        <button type="submit">Log in</button>
+      </form>
+      <p id="loginError" role="status"></p>
+    </section>
+    <main id="dashboardApp" class="app" hidden>
       <header class="topbar">
         <div class="brand">
           <img src="/static/le_logo.png" alt="Libre Energy" />
           <div>
-            <h1>Central V2</h1>
+            <h1 id="controllerTitle">Central</h1>
           </div>
         </div>
         <nav class="page-nav" aria-label="Dashboard pages">
@@ -23,6 +32,7 @@
           <button class="nav-button" type="button" data-page-target="debug">Debug</button>
         </nav>
         <div class="top-actions">
+          <span id="accountStatus"></span><button id="logout" type="button">Log out</button>
           <label class="theme-toggle">
             <input id="themeToggle" type="checkbox" />
             <span>Dark</span>
@@ -31,6 +41,15 @@
         </div>
       </header>
 
+      <section class="panel action-results" aria-live="polite">
+        <h2>Actions</h2>
+        <p id="writeStatus"></p>
+        <button id="reconcile" type="button">Read state for review</button>
+        <button id="acknowledge" type="button">Acknowledge uncertainty and allow writes</button>
+        <p id="recoveryNote" hidden>Review current state before acknowledging. A matching value does not prove a previous write succeeded or persisted.</p>
+        <ol id="actionResults"></ol>
+      </section>
+
       <section class="system-strip">
         <div class="strip-item"><span>Boot</span><strong id="bootChip">--</strong></div>
         <div class="strip-item"><span>SoC Trust</span><strong id="svalChip">--</strong></div>
@@ -38,6 +57,7 @@
         <div class="strip-item wide"><span>Info</span><strong id="infoChip">Waiting for telemetry</strong></div>
       </section>
 
+      <p id="sourceStatus" class="panel source-status" hidden></p>
       <section id="page-dashboard" class="page active">
         <section class="dashboard-shell">
           <section class="panel pack-hero">
@@ -118,14 +138,22 @@
 
           <section class="panel chart-panel current-panel">
             <div class="panel-head">
-              <h2>Shunt Currents</h2>
+              <h2 id="currentTitle">Shunt Currents</h2>
               <span id="currentAge" class="age-chip">--</span>
             </div>
             <div class="chart-box">
               <canvas id="currentChart" width="560" height="260"></canvas>
             </div>
+            <div class="shunt-table-wrap">
+              <table class="shunt-table">
+                <thead><tr><th>Address</th><th id="primaryCurrentHeading">Cumulative current</th><th id="instantCurrentHeading">Instant current</th></tr></thead>
+                <tbody id="shuntReadings"></tbody>
+              </table>
+            </div>
+            <p id="currentNote" class="muted">Muted bars are held last-good readings; their ages are shown above. Instant current is display-only. SoC and current safety use cumulative charge.</p>
           </section>
 
+          <section id="externalTemperature" class="panel external-temperature" hidden><h2>External temperature monitoring</h2><p class="muted">External temperature monitoring is required. The BMS does not receive pack temperature measurements; check the external monitor separately.</p><p id="victronTemperatureDefault" class="muted"></p></section>
           <section class="panel chart-panel heatmap-panel">
             <div class="panel-head">
               <h2>Cell Temperatures</h2>
@@ -144,7 +172,7 @@
 
           <section class="panel order-panel">
             <div class="panel-head">
-              <h2>Physical Order</h2>
+              <h2>Saved Physical Order</h2>
               <span class="muted">slot to B-node address</span>
             </div>
             <div id="bOrder" class="order"></div>
@@ -159,8 +187,8 @@
               <h2>Serial Port</h2>
               <button id="refreshPorts" type="button" class="secondary">Scan</button>
             </div>
-            <select id="portSelect"></select>
-            <input id="manualPort" placeholder="COM9" autocomplete="off" />
+            <label>Available serial ports<select id="portSelect"></select></label>
+            <label>Manual serial port<input id="manualPort" placeholder="Serial device path" autocomplete="off" /></label>
             <div class="split-buttons">
               <button id="connect" type="button">Connect</button>
               <button id="disconnect" type="button" class="secondary">Disconnect</button>
@@ -168,6 +196,7 @@
             <div class="status-lines">
               <span id="portStatus">No port selected</span>
               <span id="lastLine">No telemetry yet</span>
+              <span id="benchUsb">USB inventory not scanned.</span>
             </div>
           </section>
 
@@ -182,11 +211,76 @@
               <button data-action="clear_order" type="button" class="danger">Clear</button>
               <button data-action="get_order" type="button" class="secondary">Order</button>
               <button data-action="get_debug" type="button" class="secondary">Debug</button>
+              <button id="refreshCapture" type="button" class="secondary">Refresh status</button>
             </div>
+            <p class="muted">Wait for all 16 nodes to be live before Start. Reset one node at a time in physical order. Wait for its capture count to advance and for the node to return before resetting the next.</p>
+            <p class="muted">Reset silence is 4 seconds; detection waits 2.5 seconds. Stop saves only a complete 16-node capture. An incomplete or ambiguous capture preserves the previous saved order; Clear explicitly removes it.</p>
+            <p id="captureCapability" class="muted"></p>
+            <p id="captureUpdate" class="muted">Waiting for controller status.</p>
+            <p id="captureMessage" role="status"></p>
+            <p id="captureError" class="error-text" role="alert"></p>
             <div class="debug-line">
               <span>Live nodes</span>
               <strong id="liveNodes">--</strong>
             </div>
+          </section>
+
+          <section class="panel current-controls">
+            <div class="panel-head"><h2>Capacity and State of Charge</h2></div>
+            <p>Capacity: <strong id="capacityValue">--</strong> · SoC: <strong id="socValue">--</strong></p>
+            <section id="packConfiguration" class="pack-settings" hidden>
+              <h3>Pack configuration</h3>
+              <p id="packGeometryStatus" class="muted">Controller geometry unavailable.</p>
+              <form id="geometryForm" class="geometry-form">
+                <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required /></label>
+                <label>Series (hardware)<input id="seriesInput" type="number" value="16" min="16" max="16" readonly /></label>
+                <label>Parallel count<input id="parallelInput" type="number" min="1" max="64" step="1" required /></label>
+                <button id="applyGeometry" type="submit">Apply pack geometry</button>
+              </form>
+              <p id="packCapacityPreview" class="muted"></p>
+              <form id="directionForm" class="command-form">
+                <label>Shunt direction<select id="shuntDirection" required><option value="">Choose direction</option><option value="0">Normal</option><option value="1">Reversed</option></select></label>
+                <button id="applyDirection" type="submit">Apply direction</button>
+              </form>
+              <p id="shuntDirectionStatus" class="muted">Controller direction unavailable.</p>
+              <p class="muted">Settings are applied in Central. Changing geometry or direction clears current baselines and SoC trust; new valid samples and an explicit anchor are required. This does not complete hardware commissioning.</p>
+            </section>
+            <form id="capacityForm" class="command-form">
+              <label>Capacity (Ah)<input id="capacityInput" type="number" min="1" max="2000" step="1" required /></label>
+              <button type="submit">Set capacity</button>
+            </form>
+            <form id="socForm" class="command-form">
+              <label>State of charge (%)<input id="socInput" type="number" min="0" max="100" step="0.01" required /></label>
+              <button type="submit">Anchor SoC</button>
+            </form>
+            <p class="muted">Anchoring sets the trusted SoC to the entered value.</p>
+            <div class="button-grid">
+              <button data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
+              <button data-command="GET+PSOC" type="button" class="secondary">Read SoC</button>
+              <button data-command="GET+RCAP" type="button" class="secondary">Read remaining</button>
+              <button data-command="GET+CDBG" type="button" class="secondary">Read shunt debug</button>
+            </div>
+            <p id="currentControlError" class="error-text" role="status"></p>
+            <pre id="currentDebug" class="current-debug">No shunt debug response yet.</pre>
+          </section>
+
+          <section class="panel rtc-panel">
+            <div class="panel-head"><h2>RTC and SoC Restore</h2><span class="muted">UTC</span></div>
+            <div class="debug-line"><span>Controller time (UTC)</span><strong id="rtcTime">Unavailable</strong></div>
+            <div class="debug-line"><span>Clock status</span><strong id="rtcStatus">Unavailable</strong></div>
+            <div class="debug-line"><span>Last saved SoC (UTC)</span><strong id="rtcSaved">Unavailable</strong></div>
+            <div class="debug-line"><span>Saved record age</span><strong id="rtcSavedAge">Unavailable</strong></div>
+            <div class="debug-line"><span>Maximum restore age</span><strong id="rtcMaxAge">Unavailable</strong></div>
+            <div class="debug-line"><span>Restore reason</span><strong id="rtcRestore">Unavailable</strong></div>
+            <p id="rtcReceipt" class="muted">Waiting for RTC telemetry.</p>
+            <div class="button-grid">
+              <button id="readRtc" type="button" class="secondary">Read RTC status</button>
+              <button id="setRtc" type="button">Set RTC from this computer</button>
+            </div>
+            <p class="muted">Sets the controller to this computer's current UTC time. Check the computer clock first. This action does not anchor SoC or make an untrusted estimate trusted.</p>
+            <p class="muted">After restart, clock or timestamp faults and records older than the controller's 24-hour policy leave the numeric SoC estimate untrusted. No offline current or self-discharge is assumed.</p>
+            <p id="rtcMessage" role="status"></p>
+            <p id="rtcError" class="error-text" role="alert"></p>
           </section>
 
           <section class="panel raw-panel">
@@ -196,7 +290,7 @@
             </div>
             <div id="rawLog" class="raw-log"></div>
             <form id="commandForm" class="command-form">
-              <input id="commandInput" placeholder="GET+BDBG" autocomplete="off" />
+              <label>Serial command<input id="commandInput" placeholder="GET+BDBG" autocomplete="off" /></label>
               <button type="submit">Send</button>
             </form>
             <p id="commandError" class="error-text"></p>
@@ -204,6 +298,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=6"></script>
+    <script src="/static/app.js?v=20"></script>
   </body>
 </html>

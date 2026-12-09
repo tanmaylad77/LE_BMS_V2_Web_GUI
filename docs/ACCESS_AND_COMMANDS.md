@@ -1,0 +1,217 @@
+# Access and command handling
+
+The backend runs as one process on Linux or macOS. One broker owns all browser
+and service serial commands, with a bounded 32-operation queue. A filesystem lock
+rejects another worker using the same state directory. Deploy exactly one worker
+and one service instance for a physical serial device; different state directories
+cannot enforce ownership of the same USB device.
+
+## Stable discovery and protocol v2
+
+Since 11 October, commands and automatic reads require a successful Central
+nonce handshake on a unique supported USB identity. Selected identity is stored
+privately, re-resolved before reconnect, and verified again; port paths are not
+identity proof. Unknown/instrument paths cannot be probed. Silent/legacy devices
+remain unverified and read-only. Explicit Disconnect disables automatic resume.
+RTC/capacity/SoC writes require negotiated TXN1 capabilities and correlated
+boot/ID/key/value/scopes. B-node actions retain legacy acknowledgement semantics.
+See [the implementation and host validation record](DISCOVERY_TRANSACTIONS_2026-10-11.md).
+
+## Local accounts
+
+The default private state directory is `~/.local/state/le-bms-web`, outside this
+checkout and OneDrive. Override with `LE_BMS_DATA_DIR` consistently for the CLI and
+service. Repository and cloud-storage destinations are rejected. Directory mode
+is 0700; SQLite mode is 0600. It holds accounts, hashed session tokens, CSRF nonces,
+login attempts, bounded audit records and persistent write quarantine. Back it up
+privately as service-user data; do not put it in project storage.
+
+```bash
+python -m server.manage create-admin owner
+python -m server.manage create-user observer --role viewer
+python -m server.manage create-user technician --role operator
+python -m server.manage list
+python -m server.manage role technician --role viewer
+python -m server.manage disable technician
+python -m server.manage enable technician
+python -m server.manage passwd owner
+```
+
+Passwords are prompted and confirmed, never command arguments. Use 12–128
+characters. Password hashing uses salted PBKDF2-HMAC-SHA256, 600,000 iterations;
+this stdlib choice avoids a new runtime dependency. Account changes revoke that
+account's sessions. `passwd` is local-owner recovery and revokes **all** sessions.
+Disabled accounts stay disabled until explicitly enabled. OS ownership of the
+state directory controls access to this CLI; a browser Admin cookie grants no
+local shell privileges.
+
+| Role | Browser access |
+| --- | --- |
+| Viewer | Authenticated cached telemetry, serial port list, action results and live WebSocket snapshots. No serial commands, including GETs. |
+| Operator | Viewer access plus connect/disconnect, allowlisted commands, capture/RTC/SoC/capacity controls and uncertainty reconciliation. |
+| Admin | Operator access. Account administration is local CLI only in this phase; no browser account editor. |
+
+Login rotates the anonymous session. Cookies are HttpOnly and SameSite=Strict,
+and Secure in LAN mode. POST requests require an exact configured Origin, JSON,
+and the session's CSRF header; login/logout have the same checks. Sessions expire
+30 minutes after the last authorized POST or after eight hours total. Background
+reads and WebSocket traffic do not prolong them. Expiry/logout/disable/recovery
+revokes queued command authorization; already handed-off serial writes cannot
+be recalled. Open WebSockets recheck their session at least every second and
+close on revocation/role change. Each browser has a single bounded latest-snapshot
+queue and a one-second send deadline, so a slow client cannot block serial intake.
+
+Login throttling allows five attempts per five minutes by username **or** peer,
+with a global 100-attempt window and at most two concurrent password checks.
+Hash verification runs in worker threads. LAN proxy users intentionally share
+the loopback peer limit; arbitrary forwarded client-IP headers are not trusted.
+A browser disconnect requires login again; it does not disconnect the controller
+or cancel an already authorized operation. The browser clears telemetry, chart
+pixels, logs and queued requests on logout or lost/expired live access.
+
+## Local startup and LAN deployment
+
+The currently configured Mac uses Tailscale Serve with HTTPS. See the
+locally retained deployment record for its URL,
+restart/stop commands and verification scope. Use that HTTPS URL on the Mac and
+remote clients; the local HTTP command below describes default local mode.
+
+```bash
+python -m uvicorn server.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
+```
+
+Default local access is exactly `http://127.0.0.1:8000`. Host aliases need a matching
+`LE_BMS_PUBLIC_URL`; local mode accepts only loopback HTTP hosts and loopback
+peers. Do not use reload or multiple workers with serial ownership.
+
+LAN mode requires explicit HTTPS configuration and a local TLS reverse proxy:
+
+```text
+LE_BMS_MODE=lan
+LE_BMS_PUBLIC_URL=https://bms.example.lan
+LE_BMS_DATA_DIR=/var/lib/le-bms-web
+```
+
+Run the backend on loopback with `--no-proxy-headers` so the actual socket peer
+remains available to the access check. LAN requests require a loopback peer, the
+exact public Host, and `X-Forwarded-Proto: https`. The trusted local proxy must
+terminate TLS, overwrite that header and preserve the canonical Host. This check
+trusts the local proxy's configuration; it does not independently verify its
+client-side certificate or network listener.
+
+Example Caddy configuration, to be installed/configured by the deployment owner:
+
+```caddyfile
+bms.example.lan {
+    tls internal
+    reverse_proxy 127.0.0.1:8000 {
+        header_up Host bms.example.lan
+        header_up X-Forwarded-Proto https
+    }
+}
+```
+
+Provision DNS and trust the internal CA on each operator browser. Keep the
+backend port inaccessible from the LAN; expose only the TLS proxy. Public URL,
+HTTP Host and browser Origin must agree exactly, including any nondefault port.
+An HTTP LAN URL or missing LAN public URL fails startup; missing proxy TLS header
+fails requests. These original Pi/Caddy examples were not installed in phase 1;
+the later Mac Tailscale Serve deployment is recorded separately above.
+
+Example systemd service for a provisioned Pi; adjust paths and serial-access group:
+
+```ini
+[Unit]
+Description=LE BMS web backend
+After=network.target
+[Service]
+User=le-bms
+Group=le-bms
+SupplementaryGroups=dialout
+WorkingDirectory=/opt/le-bms-web
+Environment=LE_BMS_MODE=lan
+Environment=LE_BMS_PUBLIC_URL=https://bms.example.lan
+Environment=LE_BMS_DATA_DIR=/var/lib/le-bms-web
+ExecStart=/opt/le-bms-web/.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/le-bms-web
+[Install]
+WantedBy=multi-user.target
+```
+
+Create the service user/private state directory and bootstrap accounts as that
+user before starting. Keep the serial device usable by that user's group; do not
+run the application as root. Raspberry Pi deployment and browser TLS trust have
+not been physically tested in this phase.
+
+## Truthful outcomes
+
+HTTP command submission returns 202 with a **pending** operation ID. The browser
+polls its result; HTTP submission and serial transport handoff are not success.
+Outcomes are **confirmed**, **rejected** or **uncertain**, with specific evidence
+and limitations. Recent results are bounded in memory; audit results are retained
+in the private SQLite store (latest 10,000 records). No SET is automatically
+retried or replayed after reconnect. Connect/port changes return 409 while work is
+queued/in flight or a disconnect is finishing. **Disconnect always accepts an
+Operator/Admin request (202)**, stops polling/submissions/reopening immediately,
+rejects unsent queued work and invalidates pending attribution. A background task
+retains ownership of any native write/flush/open until it finishes, then closes
+the port and publishes disconnected state. Repeated Disconnect is idempotent;
+caller cancellation cannot cancel its cleanup. The browser shows “Disconnecting”
+while native I/O is still finishing, then “Disconnected”; a hung OS operation
+keeps that pending state rather than being closed concurrently. Disconnect does
+not clear write quarantine. Reconnect enables safe reads; uncertain writes still
+need explicit reconciliation. An open port remains unverified until a successful nonce handshake; the UI
+then labels it “Verified Central”. Connection errors remain visible across telemetry updates.
+HTTP connection-action acknowledgements can arrive after newer WebSocket state.
+The browser re-reads state after the action and rejects HTTP state snapshots when
+another stream update arrived during the request; delayed acknowledgements cannot
+restore an old Disconnecting badge. This orders browser receipts, not firmware
+transactions. Queue execution rechecks the current session and role.
+
+| Evidence | Result |
+| --- | --- |
+| Valid complete same-key GET line received after handoff in the current generation | Confirmed **fresh observation**; unsolicited telemetry is indistinguishable from a query reply. No persistence claim. |
+| Matching periodic CAPA, PSOC or RTCT value after SET | Does not complete the negotiated transaction; only a matching coherent TXN1 reply can establish its outcome. |
+| Matching complete TXN1 applied/partial/rejected reply | Applied confirms its explicit RAM/RTC/NVS readback scopes; partial stays uncertain/quarantined; rejected identifies no operation write. Retention across power loss is untested. |
+| Literal BCAP START, BCAP STOP, or BCLR=1 | Confirmed command-specific response. START changes capture only; STOP establishes checked complete-map commit; Clear is RAM-applied with unchecked NVS durability. Separate reads show current state. |
+| Command-specific Start/Stop refusal or pre-write authorization/connection failure | Rejected, with reason. Async capture abort does not reject unrelated work. |
+| Timeout, generic ER+CODE, partial/failed handoff, RTC write/readback failure, disconnect or BOOT during attempted work | Uncertain; no retry. Old snapshots never complete a command. |
+
+The pending matcher is registered before transport handoff. Replies use complete
+lines, connection generation and monotonic handoff/receipt ordering. A line cannot
+also serve as a separate readback operation. Generation is checked again after
+handoff/result: an apparent ACK followed by BOOT during a write cannot become
+confirmed. Thread-backed serial writes/flushes retain ownership through repeated
+cancellation until the OS operation finishes; a hung flush keeps the port locked
+rather than allowing overlapping writes or close.
+
+Every uncertain result, including a GET timeout, pauses subsequent SETs and saves
+that quarantine across service restart. Each SET pre-saves the marker before
+handoff to cover process interruption. Operators use **Read state for review**
+(BCAP/BORD/CAPA/PSOC/RCAP/RTCS), inspect the fresh observations, then explicitly
+**Acknowledge uncertainty and allow writes**. Missing/invalid/timed-out queries or
+a generation change prevent acknowledgement. All six observations must have
+monotonic receipt ages no greater than 60 seconds, with an active connection and
+an idle broker; repeat the reads if review takes longer. This is informed operator review,
+not proof of a prior unknown write: draining or fresh observations cannot replace
+a missing correlated result or prove power-loss retention.
+
+Connect/reconnect/BOOT clears old telemetry and verifies Central before querying
+those six fields. A new controller boot requires reconciliation before writes.
+Automatic B-node polling is shared on the server, every three seconds, through
+the same queue; Viewers consume cached results without issuing serial GETs.
+The frontend uses broker results for action messages; RTC/capture snapshots only
+update displayed state and cannot independently confirm an action.
+
+There is no exclusive per-operator commissioning lease yet. Operators share the
+serialized command queue; coordinate who runs capture. Roles cannot prevent
+direct USB/CAN access. Device identity/capabilities, firmware-correlated replies,
+queryable capture drafts/true Cancel, checked Clear/capacity/SoC durability,
+threshold editing and full desktop parity remain deferred. Stop can commit a
+complete capture and is not universal Cancel. See the
+[Central command contract](../../LE_BMS_A_V2_Central/docs/WEB_COMMAND_HANDLING_2026-10-08.md).

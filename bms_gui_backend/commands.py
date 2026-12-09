@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from .profiles import CENTRAL_V2_ALLOWED_COMMANDS
 
 
 class CommandError(ValueError):
     pass
+
+
+RTC_MIN_EPOCH = 1577836800  # 2020-01-01 00:00:00 UTC
+RTC_MAX_EPOCH = 4102444799  # 2099-12-31 23:59:59 UTC
 
 
 @dataclass(frozen=True)
@@ -22,9 +27,35 @@ def normalize_command(text: str) -> SerialCommand:
     if not command:
         raise CommandError("Command is empty.")
 
-    if command not in CENTRAL_V2_ALLOWED_COMMANDS:
+    if command in {"GET+SDIR", "GET+PCFG"}:
+        return SerialCommand(command)
+    if re.fullmatch(r"SET\+SDIR=[01]", command):
+        return SerialCommand(command)
+    geometry = re.fullmatch(r"SET\+PCFG=([0-9]{1,4}):16:([0-9]{1,2})", command)
+    if geometry:
+        cell, parallel = map(int, geometry.groups())
+        if not 1 <= cell <= 2000 or not 1 <= parallel <= 64 or cell * parallel > 2000:
+            raise CommandError("Pack geometry requires cell 1..2000 Ah, 16 series, 1..64 parallel and pack capacity <=2000 Ah.")
+        return SerialCommand(f"SET+PCFG={cell}:16:{parallel}")
+    rtc = re.fullmatch(r"SET\+RTCT=([0-9]{1,10})", command)
+    if rtc:
+        epoch = int(rtc.group(1))
+        if not RTC_MIN_EPOCH <= epoch <= RTC_MAX_EPOCH:
+            raise CommandError("RTC time must be UTC Unix seconds from 2020-01-01 through 2099-12-31.")
+        return SerialCommand(f"SET+RTCT={epoch}")
+
+    setting = re.fullmatch(r"SET\+(CAPA|PSOC)=([0-9]{1,5})", command)
+    if setting:
+        key, raw = setting.groups()
+        value = int(raw)
+        minimum, maximum = (1, 2000) if key == "CAPA" else (0, 10000)
+        if not minimum <= value <= maximum:
+            raise CommandError(f"{key} must be an integer from {minimum} to {maximum}.")
+        return SerialCommand(f"SET+{key}={value}")
+
+    if command not in (*CENTRAL_V2_ALLOWED_COMMANDS, "GET+SOUR"):
         allowed = ", ".join(CENTRAL_V2_ALLOWED_COMMANDS)
-        raise CommandError(f"Unsupported Central V2 command. Allowed: {allowed}")
+        raise CommandError(f"Unsupported Central command. Allowed: {allowed}")
 
     return SerialCommand(command)
 
@@ -42,4 +73,3 @@ def b_node_command(action: str) -> SerialCommand:
         return SerialCommand(commands[action])
     except KeyError as exc:
         raise CommandError(f"Unknown B-node action: {action}") from exc
-
