@@ -15,8 +15,11 @@ outside the runtime and private state directories.
 ```powershell
 $repo = Join-Path $env:USERPROFILE 'source\LE_BMS_V2_Web_GUI'
 git clone https://github.com/tanmaylad77/LE_BMS_V2_Web_GUI.git "$repo"
-& "$repo\tools\Setup-WindowsDashboard.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repo\tools\Setup-WindowsDashboard.ps1"
 ```
+
+The execution policy option applies to this PowerShell process. Organization-managed
+execution policies can take precedence.
 
 Setup prompts for a username and passphrase only when the selected state store
 has no accounts. It installs runtime dependencies in a dedicated virtual
@@ -58,7 +61,7 @@ default state directory. Specify the exact old Internet shortcut if replacing it
 
 ```powershell
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-& "$repo\tools\Setup-WindowsDashboard.ps1" -AdoptExistingTask -ReplaceUrl (Join-Path $desktop 'Loup Energy.url')
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repo\tools\Setup-WindowsDashboard.ps1" -AdoptExistingTask -ReplaceUrl (Join-Path $desktop 'Loup Energy.url')
 ```
 
 Migration changes the task's **next** launch to the repository launcher and
@@ -66,6 +69,13 @@ adds the per-user logon trigger. Setup checks the task's existing user, action,
 working directory and single-instance policy first. The old launcher file is
 preserved. A shortcut to a different origin or a conflicting app shortcut is
 reported for inspection. Existing backups are preserved.
+
+If Task Scheduler denies an update to a task originally registered with an
+administrator token, open PowerShell **as administrator under the same Windows
+account**. Run setup once with `-AdoptExistingTask -BackendOnly` and the same
+paths. Then close the elevated window and run the desktop setup command above
+in the ordinary interactive session. The dashboard task continues to run with
+limited privileges.
 
 ## Launch and verify
 

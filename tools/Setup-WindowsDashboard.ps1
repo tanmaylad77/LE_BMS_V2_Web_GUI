@@ -1,7 +1,7 @@
 # Run in the Windows user session that will own the dashboard and Edge app.
 [CmdletBinding()]
 param(
-    [string]$RepoPath = (Split-Path -Parent $PSScriptRoot),
+    [string]$RepoPath,
     [string]$RuntimePath = (Join-Path $env:LOCALAPPDATA 'LE-BMS\runtimes\dashboard'),
     [string]$StatePath = (Join-Path $env:LOCALAPPDATA 'LE-BMS\web-state'),
     [string]$PythonExe,
@@ -18,6 +18,7 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Program exited with code $LASTEXITCODE." }
 }
 
+if ([string]::IsNullOrWhiteSpace($RepoPath)) { $RepoPath = Split-Path -Parent $PSScriptRoot }
 $RepoPath = (Resolve-Path -LiteralPath $RepoPath).ProviderPath
 $RuntimePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RuntimePath)
 $StatePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
@@ -95,20 +96,27 @@ except ImportError:
     }
     $action = New-ScheduledTaskAction -Execute $pythonw -Argument $taskArgs -WorkingDirectory $RepoPath
     $logon = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
-    if (!$task) {
-        $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        $owner = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
-        $null = Register-ScheduledTask -TaskPath '\' -TaskName $TaskName -Action $action -Trigger $logon -Principal $owner -Settings $settings
-    } else {
-        $triggers = @($task.Triggers | Where-Object { $_ })
-        $hasLogon = $triggers | Where-Object {
-            $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and $_.Enabled -ne $false -and
-            ($_.UserId -eq $identity.Name -or $_.UserId -eq $identity.User.Value)
+    try {
+        if (!$task) {
+            $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+            $owner = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
+            $null = Register-ScheduledTask -TaskPath '\' -TaskName $TaskName -Action $action -Trigger $logon -Principal $owner -Settings $settings
+        } else {
+            $triggers = @($task.Triggers | Where-Object { $_ })
+            $hasLogon = $triggers | Where-Object {
+                $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and $_.Enabled -ne $false -and
+                ($_.UserId -eq $identity.Name -or $_.UserId -eq $identity.User.Value)
+            }
+            if (!$hasLogon) { $triggers += $logon }
+            if (!$hasLogon -or $update) {
+                $null = Set-ScheduledTask -TaskPath '\' -TaskName $TaskName -Action $action -Trigger $triggers
+            }
         }
-        if (!$hasLogon) { $triggers += $logon }
-        if (!$hasLogon -or $update) {
-            $null = Set-ScheduledTask -TaskPath '\' -TaskName $TaskName -Action $action -Trigger $triggers
+    } catch {
+        if ($_.CategoryInfo.Category -eq 'PermissionDenied' -or $_.Exception.HResult -eq -2147024891) {
+            throw 'Task Scheduler denied the change. For a protected existing task, rerun setup with -AdoptExistingTask -BackendOnly from an elevated PowerShell under the same Windows account. Then rerun desktop setup in the ordinary session.'
         }
+        throw
     }
     if ($BackendOnly) {
         Invoke-Checked $python @($entry,'ensure','--port',"$Port",'--task',$TaskName)
