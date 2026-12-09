@@ -109,3 +109,21 @@ All 12 read-only acceptance checks passed across 25 snapshots in 22.22 seconds. 
 **Deployed V1, read-only.** All three served assets matched the committed hashes. The dashboard service and serial connection stayed active. On the dark desktop, Chrome showed the **Battery Management Portal** login subtitle, larger logo, spaced fields and subtle background. The Dashboard showed the 0.35 A shunt reading on the fixed ±300 A axis without a legend. Reviewing a charge-taper draft of 190 A against the device’s 199 A displayed the warning beside Set. Escape returned focus to Review. Discard restored 199 A. The browser was returned to the dark desktop Dashboard with DevTools closed.
 
 All 12 live checks passed across 25 snapshots in 22.16 seconds. The same controller retained every protection setting at revision 6, including the 199 A charge taper. Operating permission stayed enabled with 200 A charge and 250 A discharge limits. All 16 cells and the selected shunt stayed fresh, the CAN error count stayed at zero and writes remained unpaused. The live checks issued no hardware writes.
+
+## Password label, lock tiles and electric blue theme
+
+Revision `c616e1e` passed 276 macOS host tests with 9 Windows-only skips and
+all 89 frontend tests. An isolated headless Edge 158 window on Windows rendered
+the Password label at 320 px, matching lock and limit tiles in both themes at
+1440 px, and the Dashboard in both themes at 320 px without horizontal overflow.
+The light Settings view rendered its graph and labels without script errors.
+Both themes used the electric blue accent (#0066FF). The host rendered Arial,
+the configured fallback for Helvetica.
+
+All 12 read-only deployment checks passed over 25 snapshots in 22.28 seconds.
+The three served assets matched the committed files. The same backend and
+serial connection kept all 16 cell readings and the selected shunt fresh.
+Protection revision 7 retained the 180 A charge taper, with operation enabled
+at 200 A charge and 250 A discharge. CAN error counts stayed steady and
+writes remained available. The operator’s existing window stayed open with
+its drafts undisturbed.
