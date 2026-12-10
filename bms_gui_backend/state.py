@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -102,7 +103,7 @@ class BmsState:
                 self.forget(parsed.key)
                 return False
         if parsed.key == "SOUR" and (parsed.level != "ok" or not self.profile.matches_source(parsed.value)):
-            if self.profile.legacy_counting or self.profile.operation_supported:
+            if self.profile.legacy_counting or self.profile.operation_supported or self.profile.current_source == "cumulative_nodes":
                 # An unusable source report cannot continue to certify an anchored estimate.
                 self.telemetry.pop("SOUR", None)
                 self.updated_at.pop("SOUR", None)
@@ -183,6 +184,16 @@ class BmsState:
         ready = (permission == 0 and source and not source['commissioned'] and source['settings_fault'] is False
                  and source['cfresh'] and source['vfresh'] and source['can2'])
         deadlines = [oper_until, source_until]
+        if self.profile.operate_readiness:
+            ready = ready and source.get("oready") is True
+        elif self.profile.current_source == "legacy_raw_host":
+            # Earlier V1 operating firmware only qualifies this installed geometry.
+            geometry = self.telemetry.get("PCFG")
+            geometry_until = self.fresh_until("PCFG")
+            ready = ready and geometry_until and geometry == {
+                "cell": 314, "series": 16, "parallel": 6, "pack": 1884, "known": True,
+            }
+            deadlines.append(geometry_until)
         if self.profile.can2_diagnostics_supported:
             ready = ready and diag and diag['init'] and diag['batch'] and diag['zero']
             deadlines.append(diag_until)
@@ -195,7 +206,7 @@ class BmsState:
 
     def snapshot(self) -> dict[str, Any]:
         cells = self._cell_snapshot()
-        return {
+        return deepcopy({
             "profile": {
                 "name": self.profile.name,
                 "baudrate": self.profile.baudrate,
@@ -218,7 +229,17 @@ class BmsState:
                 "rtc": self._rtc_snapshot(),
             },
             "raw_log": list(self.raw_log),
-        }
+        })
+
+    def complete_pack_voltage(self, cells):
+        # VPCK can arrive before a new VCEL/VFRESH block, including partial sums
+        # from older firmware. Match the controller's rounded, whole-pack mV sum.
+        value = self.telemetry.get("VPCK")
+        if (type(value) not in (float, int) or not 0 < value <= 5 * self.profile.cell_count
+                or len(cells) != self.profile.cell_count or any(cell["stale"] for cell in cells)):
+            return False
+        centivolts = (sum(cell["millivolts"] for cell in cells) + 5) // 10
+        return round(value * 100) == centivolts
 
     def _cell_snapshot(self) -> list[dict[str, Any]]:
         values = self.telemetry.get("VCEL")

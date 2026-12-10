@@ -1,3 +1,4 @@
+from conftest import identify_test_controller
 import pytest
 from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
@@ -55,9 +56,10 @@ def test_http_command_validation_and_wire_write(monkeypatch, operator_client):
     hub.state.connection.connected = True
     hub.state.connection.verified = True
     hub.protocol = {"boot":"a"*32, "caps":{"txn_capa", "txn_psoc", "txn_rtct"}, "last":0}
-    write = AsyncMock()
+    from test_verified_transactions import SimulatedWrite
+    write = SimulatedWrite()
     monkeypatch.setattr(hub.transport, "write", write)
-    response = client.post("/api/command", json={"command": "SET+CAPA=280"})
+    response = client.post("/api/command", json={"command": "SET+CAPA=280", **identify_test_controller(hub)})
     assert response.status_code == 202
     for _ in range(50):
         if write.await_count:

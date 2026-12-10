@@ -141,7 +141,7 @@ test('malformed telemetry cannot crash rendering or claim freshness/trust', () =
   assert.equal(plotReadout(view, 0, 2), 'Unavailable');
   assert.equal(plotReadout(view, 1, 2), 'Unavailable');
   assert.equal(view.elements.get('ICLK').style.color, 'var(--muted)');
-  assert.equal(view.elements.get('svalChip').textContent, '--');
+  assert.equal(view.elements.get('svalChip').textContent, 'Unavailable');
   assert.equal(view.elements.get('socRing').style['--soc-fill'], '0%');
   data.derived.shunts = 'bad';
   view.run(data);
@@ -669,7 +669,7 @@ test('selected fresh current remains visible with inhibited limits and expires o
   data.telemetry.CCLA = data.telemetry.DCLA = 0;
   data.telemetry.SVAL = false;
   data.telemetry.IPCK = -1.23; data.telemetry.ICLK = false;
-  data.updated_at.IPCK = data.updated_at.ICLK = new Date(now).toISOString();
+  data.updated_at.PSOC = data.updated_at.IPCK = data.updated_at.ICLK = new Date(now).toISOString();
   data.derived.integration = {
     connected_verified:true, observed_at:new Date(now).toISOString(),
     current:{quality:"fresh", value_a:-1.23, valid_until:new Date(now + 1000).toISOString()},
@@ -857,7 +857,7 @@ test('operating permission, CAN batches and controls expire independently of the
 function settingsSnapshot(profile = 'v1') {
   const data = v1Snapshot();
   data.profile.features.protection = profile;
-  data.command_control.protection_context = 'test-context';
+  data.command_control.controller_context = 'test-context';
   data.updated_at.PRMS = new Date().toISOString();
   data.command_control.capabilities.push('txn_prms', 'prms_' + profile);
   data.telemetry.PRMS = {profile, rev: 0, fault: 0, clcv: 3000, slcv: 3150, shcv: 3400, chcv: 3550,
@@ -969,7 +969,7 @@ test('dashboard display tolerates a 2.x second report interval while flags immed
   const at = Date.parse(data.updated_at.SOUR), advance = clock(view, at);
   Object.assign(data.telemetry, {IPCK:-1.23, WPCK:-65, VPCK:53.33, ICLK:false});
   for (const key of ['IPCK','WPCK','VPCK','ISHN','CFRESH','VFRESH','VCEL','ICLK']) data.updated_at[key] = new Date(at).toISOString();
-  data.derived.cells = Array.from({length:16}, () => ({stale:false}));
+  data.derived.cells = Array.from({length:16}, () => ({stale:false, millivolts:3333}));
   data.derived.integration = {connected_verified:true, observed_at:new Date(at).toISOString(), current:{quality:'unavailable',value_a:null}};
   view.run(data);
   advance(2085); view.run(data,'refreshAgeChips()');
@@ -1189,7 +1189,7 @@ test('stale or superseded review never authorizes a protection write', async () 
     if (change==='edit') view.run(data,'state.protection.editVersion++; $("limitCNAM").value="189"');
     if (change==='stale') data.updated_at.PRMS=new Date(Date.now()-61000).toISOString();
     if (change==='missing') delete data.updated_at.PRMS;
-    if (change==='controller') data.command_control.protection_context='another-controller';
+    if (change==='controller') data.command_control.controller_context='another-controller';
     if (change==='viewer') view.run(data,'state.auth.role="viewer"');
     view.run(data);
     release();
@@ -1213,7 +1213,7 @@ test('Set keeps verified operation history distinct from subsequent device obser
       const op={command:body.command, created_at:1700000000, status:'confirmed'};
       if (body.command.startsWith('SET+')) {
         submitted=true;
-        assert.equal(body.protection_context,'test-context');
+        assert.equal(body.controller_context,'test-context');
         const saved={...data.telemetry.PRMS, rev:1, cnam:190};
         data.telemetry.PRMS={...saved};
         if (result==='newer') Object.assign(data.telemetry.PRMS,{rev:2,cnam:185});
@@ -1318,7 +1318,7 @@ test('server-clock receipts survive browser skew and expire without new observat
   const view = dashboard(), data = settingsSnapshot();
   const at = Date.now();
   data.profile.features.operation = true;
-  for (const key of ['SOUR','CCLA','DCLA','PRMS','ISHN','CFRESH','ICLK','IPCK']) data.updated_at[key] = new Date(at).toISOString();
+  for (const key of ['PSOC','SVAL','SOUR','CCLA','DCLA','PRMS','ISHN','CFRESH','ICLK','IPCK']) data.updated_at[key] = new Date(at).toISOString();
   Object.assign(data.telemetry, {CCLA:200,DCLA:250,ICLK:false,IPCK:-1.23});
   data.telemetry.SOUR.commissioned = true;
   data.derived.integration = {observed_at:new Date(at).toISOString(),connected_verified:true,
@@ -2117,4 +2117,66 @@ test('Debug reader keeps wrapped rows through full rollover, resize and tab chan
   assert.equal(box.children.length,0);
   feed(701);
   assert.equal(box.children.length,1); assert.match(box.children[0].innerHTML,/record 701</);
+});
+
+test('complete pack voltage and live lock evidence expire independently of shunt display history', () => {
+  const view = dashboard(), data = v1Snapshot();
+  const now = Date.parse(data.updated_at.SOUR), advance = clock(view, now);
+  Object.assign(data.telemetry, {VPCK:51.2, IPCK:-1.23, WPCK:62, VLCK:false, ICLK:false});
+  data.derived.integration = {connected_verified:true, observed_at:data.updated_at.SOUR};
+  data.derived.cells = Array.from({length:16}, () => ({millivolts:3200, stale:false}));
+  for (const key of ['VCEL','VFRESH','VPCK','ISHN','CFRESH','IPCK','ICLK','VLCK'])
+    data.updated_at[key] = data.updated_at.SOUR;
+  const text = id => view.elements.get(id).textContent;
+  view.run(data);
+  assert.equal(text('VPCK'),'51.20 V');
+  assert.equal(text('WPCK'),'-62.00 W');
+  assert.equal(text('VLCK'),'OK');
+  assert.equal(text('ICLK'),'OK');
+  data.telemetry.VPCK = 48;
+  view.run(data);
+  assert.equal(text('VPCK'),'Unavailable'); assert.equal(text('WPCK'),'Unavailable');
+  data.telemetry.VPCK = 51.2; data.derived.cells[3].stale = true;
+  data.telemetry.SOUR.cfresh = false;
+  view.run(data);
+  assert.equal(text('VLCK'),'Unavailable'); assert.equal(text('ICLK'),'Unavailable');
+  data.telemetry.VLCK = data.telemetry.ICLK = true;
+  view.run(data);
+  assert.equal(text('VLCK'),'SET'); assert.equal(text('ICLK'),'SET');
+  advance(20000); view.run(data, 'refreshAgeChips()');
+  for (const key of ['VPCK','WPCK','VLCK','ICLK']) assert.equal(text(key),'Unavailable');
+});
+
+test('V2 dashboard and settings share cumulative trust and expiry while operation is inhibited', () => {
+  const view = dashboard(), data = settingsSnapshot();
+  const stamp = data.updated_at.SOUR, now = Date.parse(stamp), advance = clock(view, now);
+  data.profile.features.current_source = 'cumulative_nodes';
+  data.telemetry.SOUR.soc = 'cumulative'; data.telemetry.SOUR.commissioned = false;
+  data.telemetry.PSOC = 50; data.telemetry.SVAL = true;
+  data.updated_at.PSOC = data.updated_at.SVAL = stamp;
+  data.derived.integration = {connected_verified:true, observed_at:stamp,
+    soc:{value_percent:50, trusted:true, quality:'trusted_cumulative', valid_until:new Date(now+6000).toISOString()}};
+  view.run(data);
+  assert.equal(view.elements.get('svalChip').textContent,'Trusted');
+  assert.ok('data-match' in view.elements.get('socValue').attributes);
+  advance(6001); view.run(data, 'refreshAgeChips()');
+  assert.equal(view.elements.get('PSOC_RING').textContent,'--');
+  assert.ok(!('data-match' in view.elements.get('socValue').attributes));
+});
+
+test('queued capture and clock writes retain the displayed target across browser updates', async () => {
+  const view = dashboard(), data = settingsSnapshot();
+  data.command_control.controller_context = 'reviewed-controller';
+  view.run(data);
+  const bodies = [];
+  view.context.mockApi = async (path, options) => bodies.push(JSON.parse(options.body));
+  vm.runInContext('api=mockApi; state.bnode.enabled=true',view.context);
+  const pending = vm.runInContext(`Promise.all([
+    enqueueBNodeRequest('/api/b-node',{action:'clear_order'}),
+    enqueueBNodeRequest('/api/command',{command:'SET+RTCT=1791230000'})
+  ])`,view.context);
+  data.command_control.controller_context = 'replacement-controller';
+  await pending;
+  assert.deepEqual(bodies.map(x => x.controller_context), ['reviewed-controller','reviewed-controller']);
+  assert.equal(vm.runInContext("commandBody('set+psoc=1234').controller_context",view.context),'replacement-controller');
 });

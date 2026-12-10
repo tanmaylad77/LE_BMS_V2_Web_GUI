@@ -12,6 +12,10 @@ from .profiles import CAPACITY_CAP, EXTENDED_PACK_AH, LEGACY_PACK_AH
 from .transactions import WRITE_CAPS, parse_ack
 from .telemetry_parser import parse_telemetry_line
 
+class HandoffRejected(RuntimeError):
+    """Preconditions failed before bytes were handed to the serial driver."""
+
+
 RECONCILE_KEYS = ('BCAP', 'BORD', 'CAPA', 'PSOC', 'RCAP', 'RTCS')
 RECONCILE_MAX_AGE = 60  # Monotonic receipt age; repeat reads if review takes longer.
 
@@ -140,19 +144,33 @@ class Broker:
             return 'Enable requires fresh inhibited state and ready controller inputs.'
         return None
 
-    def protection_context(self):
+    def connection_context(self):
         connection = self.hub.state.connection
-        protocol = self.hub.protocol
-        if not (connection.connected and connection.verified and not connection.disconnecting and
-                connection.controller_uid and connection.last_connected_at and protocol and self.hub.state.profile.protection_profile):
-            return None
-        parts = (self.service_id, str(self.generation), connection.controller_uid, connection.last_connected_at,
-                 protocol['boot'], self.hub.state.profile.name)
+        protocol = self.hub.protocol or {}
+        selected = self.hub.selected_identity
+        parts = (self.service_id, str(self.generation), connection.controller_uid or '',
+                 connection.last_connected_at or '', protocol.get('boot', ''), self.hub.state.profile.name,
+                 selected.encode() if selected else '', str(connection.connected), str(connection.disconnecting))
         return hashlib.sha256('|'.join(parts).encode()).hexdigest()
 
-    def submit(self, text, actor, token=None, protection_context=None):
+    def controller_context(self):
+        connection = self.hub.state.connection
+        if not (connection.connected and connection.verified and not connection.disconnecting and
+                connection.controller_uid and connection.last_connected_at and self.hub.protocol):
+            return None
+        return self.connection_context()
+
+    def protection_context(self):
+        return self.controller_context() if self.hub.state.profile.protection_profile else None
+
+    def check_target(self, context):
+        if not context or context != self.controller_context():
+            raise HandoffRejected("Controller context changed or missing. Refresh and review before submitting.")
+
+    def submit(self, text, actor, token=None, controller_context=None):
         command = normalize_command(text, max_pack_ah=self.max_pack_ah).text
-        if command.startswith(('SET+OPER=', 'SET+PRMS=')) and (token is None or not self.authorize(token)):
+        targeted = command.startswith("SET+") and getattr(self.hub, "requires_verification", False)
+        if targeted and (token is None or not self.authorize(token)):
             raise RuntimeError('Operation requires an active operator session.')
         if getattr(self.hub, "requires_verification", False):
             if not self.hub.state.profile.supports_command(command):
@@ -167,14 +185,14 @@ class Broker:
             raise RuntimeError('Serial commands stopped by Disconnect; connect again before submitting commands.')
         if self.queue.full() or len([o for o in self.operations.values() if o['status'] == 'pending']) >= 32:
             raise RuntimeError('Command queue full.')
-        if command.startswith('SET+PRMS=') and (not protection_context or protection_context != self.protection_context()):
-            raise RuntimeError("Controller context changed or missing. Read and review limits in Settings.")
+        if targeted:
+            self.check_target(controller_context)
         restriction = self.write_restriction(command)
         if restriction:
             raise RuntimeError(restriction)
         op = dict(id=uuid.uuid4().hex, command=command, actor=actor, status='pending', detail='Queued', generation=self.generation, created_at=time.time(), sent_at=None, reply=None, persistence='not established')
-        if command.startswith('SET+PRMS='):
-            op['protection_context'] = protection_context
+        if targeted:
+            op['controller_context'] = controller_context
         self.operations[op['id']] = op
         while len(self.operations) > 128:
             first = next(iter(self.operations))
@@ -203,7 +221,7 @@ class Broker:
 
     def observe(self, line):
         op = self.current
-        if not op or not self.waiter or self.waiter.done() or op['generation'] != self.generation or time.monotonic() < op['_sent_monotonic']:
+        if not op or not self.waiter or self.waiter.done() or op['generation'] != self.generation or op['sent_at'] is None or time.monotonic() < op['_sent_monotonic']:
             return
         cmd = op['command']
         if op.get('_readback'):
@@ -269,6 +287,32 @@ class Broker:
         if match:
             self.waiter.set_result(match)
 
+    def _prepare_handoff(self, op, token, key):
+        if 'controller_context' in op:
+            self.check_target(op['controller_context'])
+            if not self.accepting or not self.authorize(token):
+                raise HandoffRejected("Operator session or connection expired before sending.")
+            if not self.hub.state.profile.supports_command(op['command']) or (
+                    key in WRITE_CAPS and WRITE_CAPS[key] not in self.hub.protocol['caps']):
+                raise HandoffRejected("Write capability changed before sending.")
+            reason = self.write_restriction(op['command'])
+            if reason:
+                raise HandoffRejected(reason)
+        if key in {'OPER', 'SDIR', 'PCFG', 'CAPA', 'PRMS'} and op['command'].startswith('SET+') and self.hub.state.profile.operation_supported:
+            self.hub.state.forget('OPER', 'C2DG')
+            self.observed.pop('OPER', None)
+            self.observed.pop('C2DG', None)
+        if key == 'OPER' and op['command'].startswith('SET+'):
+            self.hub.state.forget('CCLA', 'DCLA')
+        if key == 'PRMS' and op['command'].startswith('SET+'):
+            self.hub.state.forget('PRMS')
+            self.observed.pop('PRMS', None)
+        op['sent_at'] = time.time()
+        op['_sent_monotonic'] = time.monotonic()
+        # Persist quarantine BEFORE handing off any write, covering process crash.
+        if op['command'].startswith('SET+'):
+            self.store.metadata('write-quarantine', '1')
+
     async def run(self):
         while True:
             op, token = await self.queue.get()
@@ -286,8 +330,8 @@ class Broker:
                     if token is not None and not self.authorize(token):
                         self.finish(op, 'rejected', 'Session expired, revoked or no longer authorized before sending.')
                         continue
-                    if 'protection_context' in op and op['protection_context'] != self.protection_context():
-                        self.finish(op, 'rejected', 'Controller changed before sending. Review limits again.')
+                    if 'controller_context' in op and op['controller_context'] != self.controller_context():
+                        self.finish(op, 'rejected', 'Controller changed before sending. Review the current state.')
                         continue
                     restriction = self.write_restriction(op['command'])
                     if restriction:
@@ -307,24 +351,16 @@ class Broker:
                         wire = f"SET+TXN1={transaction['boot']},{transaction['id']},{key},{value}\r\n".encode()
                     else:
                         wire = normalize_command(op['command']).wire_text()
-                    if key in {'OPER', 'SDIR', 'PCFG', 'CAPA', 'PRMS'} and op['command'].startswith('SET+') and self.hub.state.profile.operation_supported:
-                        self.hub.state.forget('OPER', 'C2DG')
-                        self.observed.pop('OPER', None)
-                        self.observed.pop('C2DG', None)
-                    if key == 'OPER' and op['command'].startswith('SET+'):
-                        self.hub.state.forget('CCLA', 'DCLA')
-                    if key == 'PRMS' and op['command'].startswith('SET+'):
-                        self.hub.state.forget('PRMS')
-                        self.observed.pop('PRMS', None)
                     self.current = op
                     self.waiter = asyncio.get_running_loop().create_future()
-                    op['sent_at'] = time.time()
-                    op['_sent_monotonic'] = time.monotonic()
-                    # Persist quarantine BEFORE handing off any write, covering process crash.
-                    if op['command'].startswith('SET+'):
-                        self.store.metadata('write-quarantine', '1')
+
                     try:
-                        await asyncio.wait_for(self.hub.transport.write(wire), self.timeout)
+                        if 'controller_context' in op:
+                            write = self.hub.transport.write(wire, before_handoff=lambda: self._prepare_handoff(op, token, key))
+                        else:
+                            self._prepare_handoff(op, token, key)
+                            write = self.hub.transport.write(wire)
+                        await asyncio.wait_for(write, self.timeout)
                         self.hub.state.note_tx(op['command'])
                         status, detail, reply = await asyncio.wait_for(self.waiter, self.timeout)
                         if key == 'PRMS' and op.get('_transaction') and status == 'confirmed' and self.generation == op['generation']:
@@ -338,6 +374,9 @@ class Broker:
                             status, detail, reply = await asyncio.wait_for(self.waiter, self.timeout)
                             if status == 'confirmed':
                                 self.observed['PRMS'] = time.monotonic()
+                    except HandoffRejected as exc:
+                        self.finish(op, 'rejected', str(exc))
+                        continue
                     except (TimeoutError, RuntimeError, OSError) as exc:
                         status, detail, reply = 'uncertain', 'Outcome unknown after transport attempt: ' + (str(exc) or 'response timeout'), None
                         op.pop('scopes', None)

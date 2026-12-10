@@ -169,7 +169,9 @@ def test_authenticated_http_full_set_noop_and_stale_revision(operator_client):
     hub.state.apply(parse_telemetry_line('OK+PRMS='+V1.replace('fault=0','fault=1')))
     hub.state.apply(parse_telemetry_line(SOURCE.replace('settings_fault=0','settings_fault=1')))
     cmd = 'SET+PRMS='+PAYLOAD.replace('199','200').replace('249','250')
-    async def write(data):
+    async def write(data, *, before_handoff=None):
+        if before_handoff:
+            before_handoff()
         if data.startswith(b'SET+TXN1='):
             txn = hub.broker.current['_transaction']
             hub.broker.observe(acknowledgement(txn,value='1'))
@@ -224,7 +226,7 @@ def test_set_requires_both_zero_limits_after_applied_disable_ack(tmp_path):
                 await hub.handle_line(line)
             broker.observe(acknowledgement(broker.current['_transaction'], nvs='na'))
         hub.transport.write.side_effect = disable
-        op = broker.submit('SET+OPER=0', 'operator', 'operator-session')
+        op = broker.submit('SET+OPER=0', 'operator', 'operator-session', broker.controller_context())
         await broker.queue.join()
         assert broker.operations[op['id']]['status'] == 'confirmed'
         for line in ('OK+OPER=0', SOURCE):

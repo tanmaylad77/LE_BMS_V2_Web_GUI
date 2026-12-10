@@ -21,7 +21,7 @@ def operating(hub):
     hub.protocol['caps'] = CAPS.copy()
     hub.state.profile = negotiated_profile('LE_BMS_A_V1_Central', CAPS)
     hub.broker.authorize = lambda token: token == 'operator-session'
-    for line in ('OK+OPER=0', DIAG, SOURCE):
+    for line in ('OK+OPER=0', DIAG, SOURCE, 'OK+PCFG=cell=314,series=16,parallel=6,pack=1884,known=1'):
         hub.state.apply(parse_telemetry_line(line))
     return hub
 
@@ -70,10 +70,10 @@ def test_enable_needs_current_readbacks_but_disable_remains_available(tmp_path, 
                     'no_batch': DIAG.replace('batch=1','batch=0'), 'no_zero': DIAG.replace('zero=1','zero=0'),
                     'stale_current': SOURCE.replace('cfresh=1','cfresh=0')}[change]))
     with pytest.raises(RuntimeError, match='fresh'):
-        hub.broker.submit('SET+OPER=1', 'operator', 'operator-session')
+        hub.broker.submit('SET+OPER=1', 'operator', 'operator-session', hub.broker.controller_context())
     if change in ('C2DG', 'future', 'reconnect', 'malformed'):
         assert state.operation_status()['can2'] is None
-    assert hub.broker.submit('SET+OPER=0', 'operator', 'operator-session')['status'] == 'pending'
+    assert hub.broker.submit('SET+OPER=0', 'operator', 'operator-session', hub.broker.controller_context())['status'] == 'pending'
 
 
 def test_live_readback_requires_agreement_for_enabled(tmp_path):
@@ -116,8 +116,8 @@ def test_oper_handoff_ignores_plain_values_and_preserves_existing_pause(tmp_path
         hub.transport.write.side_effect = write
         if paused:
             with pytest.raises(RuntimeError, match='paused'):
-                broker.submit('SET+OPER=1','operator','operator-session')
-        op = broker.submit('SET+OPER='+action, 'operator', 'operator-session')
+                broker.submit('SET+OPER=1', 'operator', 'operator-session', broker.controller_context())
+        op = broker.submit('SET+OPER='+action, 'operator', 'operator-session', broker.controller_context())
         await broker.queue.join()
         result = broker.operations[op['id']]
         assert result['status'] == {'applied':'confirmed', 'rejected':'rejected', 'timeout':'uncertain'}[outcome]
@@ -137,7 +137,7 @@ def test_queued_enable_rechecks_readback_and_authorization(tmp_path):
             broker.submit('SET+OPER=1','service')
         for revoke in (False, True):
             operating(hub)
-            op = broker.submit('SET+OPER=1','operator','operator-session')
+            op = broker.submit('SET+OPER=1', 'operator', 'operator-session', broker.controller_context())
             if revoke:
                 broker.authorize = lambda token: False
             else:
@@ -172,15 +172,19 @@ def test_http_permissions_and_operator_readback(operator_client):
     app, client = operator_client
     hub = app.state.hub
     hub.state.connection.connected = hub.state.connection.verified = True
+    hub.state.connection.controller_uid = '001122334455'
+    hub.state.connection.last_connected_at = '2020-01-01T00:00:00+00:00'
     hub.protocol = {'boot':'a'*32, 'last':0, 'caps':CAPS}
     hub.state.profile = negotiated_profile('LE_BMS_A_V1_Central', CAPS)
-    for line in ('OK+OPER=0', DIAG, SOURCE):
+    for line in ('OK+OPER=0', DIAG, SOURCE, 'OK+PCFG=cell=314,series=16,parallel=6,pack=1884,known=1'):
         hub.state.apply(parse_telemetry_line(line))
-    async def write(data):
+    async def write(data, *, before_handoff=None):
+        if before_handoff:
+            before_handoff()
         txn = hub.broker.current['_transaction']
         hub.broker.observe(acknowledgement(txn,nvs='na'))
     hub.transport.write = write
-    response = client.post('/api/command',json={'command':'SET+OPER=1'})
+    response = client.post('/api/command',json={'command':'SET+OPER=1','controller_context':hub.broker.controller_context()})
     assert response.status_code == 202
     client.portal.call(hub.broker.queue.join)
     result = client.get('/api/operations/'+response.json()['operation']['id']).json()['operation']
@@ -193,3 +197,22 @@ def test_http_permissions_and_operator_readback(operator_client):
     client.headers['X-CSRF-Token'] = session.json()['csrf']
     for command in ('SET+OPER=0','SET+OPER=1','GET+C2DG'):
         assert client.post('/api/command',json={'command':command}).status_code == 403
+
+
+def test_negotiated_readiness_and_older_installed_geometry(tmp_path):
+    hub = operating(verified_hub(tmp_path))
+    state = hub.state
+    state.apply(parse_telemetry_line('OK+PCFG=cell=314,series=16,parallel=24,pack=7536,known=1', max_pack_ah=10000))
+    assert not state.operation_status()['enable_until']
+    state.forget('PCFG')
+    assert not state.operation_status()['enable_until']
+    state.profile = negotiated_profile(state.profile.name, CAPS | {'operate_readiness'})
+    assert not state.operation_status()['enable_until']
+    for reason in ('settings_fault', 'geometry', 'voltage', 'current', 'temperature', 'can2', 'zero_batch', 'ready'):
+        state.apply(parse_telemetry_line(SOURCE + f',oready={int(reason == "ready")},oreason={reason}'))
+        assert bool(state.operation_status()['enable_until']) == (reason == 'ready')
+    for suffix in ('', ',oready=1', ',oreason=ready', ',oready=0,oreason=ready',
+                   ',oready=1,oreason=voltage', ',oready=0,oreason=other'):
+        assert not state.apply(parse_telemetry_line(SOURCE + suffix))
+        assert not state.operation_status()['enable_until']
+        assert hub.broker.write_restriction('SET+OPER=0') is None

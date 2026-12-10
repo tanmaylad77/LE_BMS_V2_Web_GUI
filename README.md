@@ -121,6 +121,7 @@ cannot complete them. Confirmed capacity/SoC includes immediate verified RAM/NVS
 readback; confirmed RTC includes register/readback verification. Partial or unknown
 outcomes pause SETs until explicit review and acknowledgement; no blind retry
 occurs. B-node commands retain their existing legacy acknowledgements.
+All setting and capture writes carry the reviewed controller context. A reconnect or reboot requires a fresh decision. See [command API context fields](docs/ACCESS_AND_COMMANDS.md#binding-an-operator-request-to-its-controller).
 Anchoring SoC sets its trusted state in the controller when actually applied.
 
 ## Profile-aware configuration and integration
@@ -175,7 +176,7 @@ Important scaling:
 
 **Dashboard** plots the 16 cell voltages and eight shunt channels. A filled marker shows a live reading, including zero or a small current. An outlined marker and “held” label identify the last valid value. A cross marks a channel without a valid reading. The chart also provides an accessible description of each channel and held age. V2 has a selector for cumulative and instantaneous current. Each stream uses its own firmware freshness flags. Debug shows the selected channel and its zero-based CAN address.
 
-The browser allows three seconds between current value/flag receipts. Explicit invalid flags, lockout and settings faults immediately remove live status. Held plot values clear when the connection, session or measurement revision changes. Pack current and power also use the three-second display window and require valid current, plus fresh voltage data for power. The read-only integration API retains its two-second measurement deadline. Controller thresholds and write gates are unchanged.
+The browser allows three seconds between current value/flag receipts. Explicit invalid flags, lockout and settings faults immediately remove live status. Held plot values clear when the connection, session or measurement revision changes. Pack voltage requires all 16 live cells and agreement with their rounded sum. Current and power use the battery sign convention: charging is positive and discharging is negative. Both use the three-second display window, and power also requires valid pack voltage. A stale lock report is unavailable. The read-only integration API retains its two-second measurement deadline. Controller thresholds and write gates are unchanged.
 
 A 35-second live V1 capture contained 19 distinct shunt receipt times. Of 18 intervals, 14 exceeded two seconds. The median was 2.064 s and the maximum was 2.085 s. The selected shunt freshness flags stayed healthy throughout.
 

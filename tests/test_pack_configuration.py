@@ -40,7 +40,7 @@ def test_correlated_geometry_polarity_scopes_and_clear_current_cache(tmp_path,ke
             if key=='PCFG':assert parse_ack(ack.replace('value=1884','value=314'),txn) is None
             broker.observe(ack)
         hub.transport.write.side_effect=write;broker.start()
-        op=broker.submit(f'SET+{key}={value}','operator');await broker.queue.join()
+        op=broker.submit(f'SET+{key}={value}', 'operator', 'operator-session', broker.controller_context());await broker.queue.join()
         assert broker.operations[op['id']]['status']=={'applied':'confirmed','partial':'uncertain','rejected':'rejected'}[status]
         if status!='rejected':
             assert hub.state.measurement_revision==revision+1
@@ -129,12 +129,12 @@ def test_large_pack_broker_checks_capability_at_queue_and_handoff(tmp_path, comm
         caps.add("txn_pcfg")
         hub.state.profile = negotiated_profile("LE_BMS_A_V2_Central", caps)
         with pytest.raises(CommandError):
-            broker.submit(command, "operator")
+            broker.submit(command, 'operator', 'operator-session', broker.controller_context())
         caps.add("pack_capacity_10000")
         for invalid in ("SET+PCFG=1:16:25", "SET+CAPA=10001", "SET+PCFG=2000:16:6"):
             with pytest.raises(CommandError):
-                broker.submit(invalid, "operator")
-        queued = broker.submit(command, "operator")
+                broker.submit(invalid, 'operator', 'operator-session', broker.controller_context())
+        queued = broker.submit(command, 'operator', 'operator-session', broker.controller_context())
         caps.remove("pack_capacity_10000")
         broker.start()
         await broker.queue.join()
@@ -143,7 +143,7 @@ def test_large_pack_broker_checks_capability_at_queue_and_handoff(tmp_path, comm
         caps.add("pack_capacity_10000")
         hub.state.connection.verified = False
         with pytest.raises(CommandError):
-            broker.submit(command, "operator")
+            broker.submit(command, 'operator', 'operator-session', broker.controller_context())
         hub.state.connection.verified = True
 
         async def reply(wire):
@@ -154,7 +154,7 @@ def test_large_pack_broker_checks_capability_at_queue_and_handoff(tmp_path, comm
             await hub.handle_line(acknowledgement(txn, value=str(capacity)))
 
         hub.transport.write.side_effect = reply
-        op = broker.submit(command, "operator")
+        op = broker.submit(command, 'operator', 'operator-session', broker.controller_context())
         await broker.queue.join()
         assert broker.operations[op["id"]]["status"] == "confirmed"
         await broker.stop()

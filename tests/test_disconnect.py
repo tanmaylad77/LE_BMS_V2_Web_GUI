@@ -1,4 +1,5 @@
 """Wrong-port recovery uses only a PTY and blocked in-memory serial port."""
+from conftest import identify_test_controller
 import asyncio
 from contextlib import asynccontextmanager
 import os
@@ -56,7 +57,7 @@ def test_silent_usb_candidate_cannot_poll_or_write_and_disconnects(tmp_path, mon
                 from bms_gui_backend.serial_transport import SerialPortInfo
                 monkeypatch.setattr('server.main.list_serial_ports', lambda: [SerialPortInfo(os.ttyname(slave), 'simulated Central candidate', '', 0x303A, 0x1001, 'SIM-CENTRAL')])
                 hub.broker.blocked = True  # Prior uncertainty cannot disappear on Disconnect.
-                assert (await client.post('/api/connect', json={'port':os.ttyname(slave)})).status_code == 200
+                assert (await client.post('/api/connect', json={'connection_context':hub.broker.connection_context(), 'port':os.ttyname(slave)})).status_code == 200
                 await until(lambda: hub.state.connection.connected and attempts)
                 assert not hub.state.connection.verified
                 assert attempts[0].startswith(b'GET+IDEN=')
@@ -65,7 +66,7 @@ def test_silent_usb_candidate_cannot_poll_or_write_and_disconnects(tmp_path, mon
                 hub.poll_capture()
                 assert not hub.broker.operations
                 tx_before = len(attempts)
-                response = await asyncio.wait_for(client.post('/api/disconnect', json={}), 1)
+                response = await asyncio.wait_for(client.post('/api/disconnect', json={'connection_context':hub.broker.connection_context()}), 1)
                 assert response.status_code == 202
                 await until(lambda: not hub.state.connection.disconnecting and not hub.state.connection.connected)
                 assert hub.broker.queue.empty() and hub.broker.blocked
@@ -100,21 +101,21 @@ def test_disconnect_waits_for_native_handoff_and_is_idempotent(tmp_path):
             hub.state.connection.connected = True
             hub.state.connection.verified = True
             hub.protocol = {"boot":"a"*32, "caps":{"txn_capa", "txn_psoc", "txn_rtct"}, "last":0}
-            first = (await client.post('/api/command', json={'command':'SET+PSOC=5000'})).json()['operation']
+            first = (await client.post('/api/command', json={'command':'SET+PSOC=5000', **identify_test_controller(hub)})).json()['operation']
             await until(entered.is_set)
             queued = (await client.post('/api/command', json={'command':'GET+CAPA'})).json()['operation']
-            response = await asyncio.wait_for(client.post('/api/disconnect', json={}), .5)
+            response = await asyncio.wait_for(client.post('/api/disconnect', json={'connection_context':hub.broker.connection_context()}), .5)
             assert response.status_code == 202
             assert response.json()['connection']['disconnecting']
             assert response.json()['connection']['connected']  # Port really remains open.
             job, generation = hub.disconnect_task, hub.broker.generation
             for _ in range(2):
-                assert (await client.post('/api/disconnect', json={})).status_code == 202
+                assert (await client.post('/api/disconnect', json={'connection_context':hub.broker.connection_context()})).status_code == 202
                 hub.poll_capture()
             assert hub.disconnect_task is job and hub.broker.generation == generation
             assert hub.broker.queue.empty()
             assert (await client.post('/api/command', json={'command':'GET+BCAP'})).status_code == 409
-            assert (await client.post('/api/connect', json={'port':'/fake'})).status_code == 409
+            assert (await client.post('/api/connect', json={'connection_context':hub.broker.connection_context(), 'port':'/fake'})).status_code == 409
             queued_result = (await client.get('/api/operations/'+queued['id'])).json()['operation']
             assert queued_result['status'] == 'rejected' and queued_result['sent_at'] is None
             assert port.writes == 1 and port.closes == 0
@@ -126,7 +127,7 @@ def test_disconnect_waits_for_native_handoff_and_is_idempotent(tmp_path):
             assert hub.broker.blocked and hub.store.metadata('write-quarantine') == '1'
             assert port.writes == 1 and port.closes == 1
             assert not hub.state.connection.connected and not hub.state.connection.disconnecting
-            assert (await client.post('/api/disconnect', json={})).status_code == 202
+            assert (await client.post('/api/disconnect', json={'connection_context':hub.broker.connection_context()})).status_code == 202
             assert port.closes == 1  # Already disconnected: no second close.
     try:
         asyncio.run(scenario())
@@ -187,9 +188,9 @@ def test_disconnect_during_delayed_native_open_closes_handle_without_connected_c
             hub.transport.on_status = status
             from bms_gui_backend.serial_transport import SerialPortInfo
             monkeypatch.setattr('server.main.list_serial_ports', lambda: [SerialPortInfo('/simulated-delayed-open', 'simulated Central', '', 0x303A, 0x1001, 'SIM-CENTRAL')])
-            assert (await client.post('/api/connect', json={'port':'/simulated-delayed-open'})).status_code == 200
+            assert (await client.post('/api/connect', json={'connection_context':hub.broker.connection_context(), 'port':'/simulated-delayed-open'})).status_code == 200
             await until(entered.is_set)
-            response = await client.post('/api/disconnect', json={})
+            response = await client.post('/api/disconnect', json={'connection_context':hub.broker.connection_context()})
             assert response.status_code == 202 and response.json()['connection']['disconnecting']
             job = hub.disconnect_task
             assert not job.done() and hub.transport._write_lock.locked()

@@ -1,3 +1,4 @@
+from conftest import identify_test_controller
 import hashlib
 import pytest
 
@@ -182,8 +183,37 @@ def test_settings_fault_is_not_cleared_by_transaction_acknowledgement_or_cache_r
     hub.broker.blocked=True
     import time
     hub.broker.observed.update({key:time.monotonic() for key in hub.state.profile.reconcile_keys})
-    assert client.post('/api/acknowledge',json={}).status_code==200
+    assert client.post('/api/acknowledge',json=identify_test_controller(app.state.hub)).status_code==200
     assert hub.state.telemetry['SOUR']['settings_fault'] is True
     hub.state.invalidate_current('SDIR')
     assert hub.state.snapshot()['derived']['integration']['settings_fault'] is True
     assert hub.state.snapshot()['derived']['integration']['commissioned'] is False
+
+
+def test_v2_signed_power_and_soc_while_inhibited():
+    from datetime import datetime, timezone, timedelta
+    from bms_gui_backend.integration import integration_snapshot
+    from bms_gui_backend.profiles import negotiated_profile
+    from bms_gui_backend.state import BmsState
+    from bms_gui_backend.telemetry_parser import parse_telemetry_line
+    state = BmsState(profile=negotiated_profile('LE_BMS_A_V2_Central', {'source_status'}))
+    state.connection.connected = state.connection.verified = True
+    source = ('OK+SOUR=profile=v2,voltage=b_nodes,current=cumulative,temperature=b_nodes,rtc=ds3231,'
+              'soc=cumulative,commissioned=0,shunt=0,cfresh=1,vfresh=1,settings_fault=0,can2=1')
+    for line in (source, 'OK+PSOC=5012', 'OK+SVAL=1', 'OK+VCEL='+','.join(['3300']*16),
+                 'OK+VFRESH='+','.join(['1']*16), 'OK+VPCK=5280', 'OK+CFRESH=1', 'OK+ICLK=0'):
+        state.apply(parse_telemetry_line(line))
+    for centiamps, watts in ((-123,-64),(0,0),(123,64)):
+        for key in ('ISHN','IPCK'):
+            state.apply(parse_telemetry_line(f'OK+{key}={centiamps}'))
+        result = integration_snapshot(state)
+        assert result['current']['value_a'] == centiamps / 100 and result['power']['value_w'] == watts
+        assert result['power']['valid_until'] == min(result[k]['valid_until'] for k in ('voltage', 'current'))
+        assert result['soc']['quality'] == 'trusted_cumulative' and result['soc']['trusted']
+        assert result['commissioned'] is False
+    state.apply(parse_telemetry_line('OK+VPCK=4950'))  # Partial incoming sum precedes new flags.
+    assert integration_snapshot(state)['power']['value_w'] is None
+    now = datetime.now(timezone.utc)
+    assert not integration_snapshot(state, now + timedelta(seconds=7))['soc']['trusted']
+    state.apply(parse_telemetry_line('OK+SVAL=0'))
+    assert integration_snapshot(state)['soc']['quality'] == 'untrusted'

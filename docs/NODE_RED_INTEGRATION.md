@@ -66,8 +66,9 @@ inside their normal state response.
 | --- | --- |
 | `schema_version`, `observed_at`, `connected_verified` | Version 1, backend observation time and verified-link state. |
 | `current.value_a`, `voltage.value_v`, `quality`, `valid_until` | Fresh finite value or JSON null/unavailable. Expiry covers every required value/flag receipt. |
+| `power.value_w`, `quality`, `valid_until` | Whole watts from fresh pack voltage × signed pack current, truncated toward zero. Current and power are positive when charging and negative when discharging. Power expires with its first expiring input. |
 | `channels[]` | Raw-shunt or cumulative current values, explicitly selected by `current_source`; each has quality/expiry. |
-| `soc.value_percent`, `quality`, `trusted` | Numeric estimate with `untrusted`, `runtime_estimate`, `trusted_cumulative` or `unavailable` quality. For V1 counting firmware, a fresh `runtime_estimate` with `trusted=true` means the controller reports an anchored, continuous count. Operating qualification is reported separately by `commissioned`. |
+| `soc.value_percent`, `quality`, `trusted` | Numeric estimate with `untrusted`, `runtime_estimate`, `trusted_cumulative` or `unavailable` quality. For V1 counting firmware, a fresh `runtime_estimate` with `trusted=true` means the controller reports an anchored, continuous count. V2 cumulative trust follows a fresh SVAL and cumulative source. Disabling operation can preserve trust on either profile. Operating permission is reported separately by `commissioned`. |
 | `commissioned`, `source_status_available`, `settings_fault` | Operating status. A selected V1 shunt may report fresh current with charge and discharge inhibited. A settings fault blocks live current/trusted SoC and is not cleared by transaction acknowledgement. Missing health is unknown. |
 | `temperature` | V1 reports `external_monitor` and null value; no invented pack temperature. |
 | `victron_temperature` | Separately negotiated default 10°C, `configured_default` and `measured=false`; never an actual temperature channel. |

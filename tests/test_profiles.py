@@ -1,4 +1,5 @@
 """Profile policy scaffolding; no provisional V1 wire fields or model accepted."""
+from conftest import identify_test_controller
 from dataclasses import replace
 import time
 import pytest
@@ -25,7 +26,7 @@ def test_absent_capture_and_clock_have_no_queries_or_unsupported_writes(operator
     for command in ('SET+BCAP=1','SET+BCLR=1','GET+BORD','GET+RTCS','SET+RTCT=1791230000'):
         assert client.post('/api/command',json={'command':command}).status_code==409
     hub.broker.observed.update({key:time.monotonic() for key in hub.state.profile.reconcile_keys})
-    assert client.post('/api/acknowledge',json={}).status_code==200
+    assert client.post('/api/acknowledge',json=identify_test_controller(app.state.hub)).status_code==200
     assert not hub.broker.blocked
 
 
@@ -79,7 +80,7 @@ def test_v1_startup_polling_and_reconcile_only_supported_keys(operator_client):
         assert client.post('/api/command',json={'command':command}).status_code==409
     hub.broker.blocked=True
     hub.broker.observed.update({key:time.monotonic() for key in hub.state.profile.reconcile_keys})
-    assert client.post('/api/acknowledge',json={}).status_code==200
+    assert client.post('/api/acknowledge',json=identify_test_controller(app.state.hub)).status_code==200
 
 
 def test_victron_default_is_negotiated_metadata_and_never_measured_temperature():

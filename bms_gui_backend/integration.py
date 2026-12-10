@@ -35,10 +35,10 @@ def integration_snapshot(state, now=None):
             valid = valid and source and source.get('cfresh') is True and source.get('shunt') == address
         channels.append({'address':address,'value_a':value if valid else None,'quality':'fresh' if valid else 'unavailable', 'valid_until':deadline([('ISHN',2),('CFRESH',2)] + ([('SOUR',6)] if source else [])) if valid else None})
     values = state.telemetry
-    voltage_valid = source_known and recent('VPCK') and recent('VCEL') and recent('VFRESH') and number(values.get('VPCK')) and all(not cell['stale'] for cell in state._cell_snapshot())
+    voltage_valid = source_known and recent('VPCK') and recent('VCEL') and recent('VFRESH') and state.complete_pack_voltage(state._cell_snapshot())
     if source:
         voltage_valid = voltage_valid and source.get('vfresh') is True
-    current_valid = source_known and fault_ok and recent('IPCK') and recent('ISHN') and recent('CFRESH') and recent('ICLK', 6) and values.get('ICLK') is False and number(values.get('IPCK'))
+    current_valid = source_known and fault_ok and recent('IPCK') and recent('ISHN') and recent('CFRESH') and recent('ICLK', 6) and values.get('ICLK') is False and number(values.get('IPCK')) and abs(values['IPCK']) <= 21474836.48
     current_valid = current_valid and any(row['quality']=='fresh' for row in channels)
     if source:
         selected = source.get('shunt')
@@ -50,14 +50,22 @@ def integration_snapshot(state, now=None):
                           and (state.profile.legacy_counting or source.get('commissioned') is True)
                           and source.get('cfresh') is True and type(source.get('shunt')) is int)
     else:
-        source_trusted = source is None or (source.get('commissioned') is True and source.get('soc') == 'cumulative')
+        source_trusted = source is None or source.get('soc') == 'cumulative'
     trusted = bool(soc_valid and fault_ok and source_trusted and recent('SVAL', 6) and values.get('SVAL') is True)
+    voltage_until = deadline([('VPCK', 2), ('VCEL', 2), ('VFRESH', 2)] + ([('SOUR', 6)] if source else [])) if voltage_valid else None
+    current_until = deadline([('IPCK', 2), ('ISHN', 2), ('CFRESH', 2), ('ICLK', 6)] + ([('SOUR', 6)] if source else [])) if current_valid else None
+    watts = None
+    if voltage_until and current_until:
+        # Both serial measurements have 0.01 resolution. Truncate once to whole watts.
+        watts = math.trunc(round(values['VPCK'] * 100) * round(values['IPCK'] * 100) / 10000)
     return {
         'schema_version':1, 'observed_at':now.isoformat(), 'connected_verified':bool(connected),
         'current_source':state.profile.current_source, 'temperature_source':state.profile.temperature_source,
         'source_status_available':source_known, 'settings_fault':fault, 'commissioned':False if fault is True else source.get('commissioned') if source and fault_ok else None,
-        'voltage':{'value_v':values.get('VPCK') if voltage_valid else None,'quality':'fresh' if voltage_valid else 'unavailable','valid_until':deadline([('VPCK',2),('VCEL',2),('VFRESH',2)] + ([('SOUR',6)] if source else [])) if voltage_valid else None},
-        'current':{'value_a':values.get('IPCK') if current_valid else None,'quality':'fresh' if current_valid else 'unavailable','valid_until':deadline([('IPCK',2),('ISHN',2),('CFRESH',2),('ICLK',6)] + ([('SOUR',6)] if source else [])) if current_valid else None},
+        'voltage':{'value_v':values.get('VPCK') if voltage_valid else None,'quality':'fresh' if voltage_valid else 'unavailable','valid_until':voltage_until},
+        'current':{'value_a':values.get('IPCK') if current_valid else None,'quality':'fresh' if current_valid else 'unavailable','valid_until':current_until},
+        'power':{'value_w':watts, 'quality':'fresh' if watts is not None else 'unavailable',
+                 'valid_until':min(current_until, voltage_until) if watts is not None else None},
         'channels':channels,
         'soc':{'value_percent':values.get('PSOC') if soc_valid else None,'trusted':trusted,'valid_until':deadline([('PSOC',6)] + ([('SVAL',6)] if trusted else []) + ([('SOUR',6)] if source else [])) if soc_valid else None,'quality':'unavailable' if not soc_valid else 'runtime_estimate' if trusted and raw else 'trusted_cumulative' if trusted else 'untrusted'},
         'victron_temperature':{'value_c':state.profile.victron_temperature_default_c,'quality':'configured_default' if state.profile.victron_temperature_default_c is not None else 'unavailable','measured':False},

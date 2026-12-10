@@ -25,12 +25,16 @@ from .security import AuthStore, COOKIE, ROLES, Settings
 
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 
-class ConnectRequest(BaseModel):
+class ConnectionTarget(BaseModel):
+    connection_context: str | None = Field(default=None, max_length=64)
+class ConnectRequest(ConnectionTarget):
     port: str = Field(min_length=1, max_length=256)
-class CommandRequest(BaseModel):
+class ControllerTarget(BaseModel):
+    controller_context: str | None = Field(default=None, max_length=64)
+class CommandRequest(ControllerTarget):
     command: str = Field(max_length=128)
     protection_context: str | None = Field(default=None, max_length=64)
-class BNodeActionRequest(BaseModel):
+class BNodeActionRequest(ControllerTarget):
     action: str = Field(max_length=64)
 class LoginRequest(BaseModel):
     name: str = Field(min_length=1, max_length=64)
@@ -205,6 +209,8 @@ class Hub:
     async def snapshot(self):
         result = self.state.snapshot()
         result['command_control'] = {'writes_paused': self.broker.blocked, 'generation': self.broker.generation, 'server_polling': True, 'verified': self.state.connection.verified, 'capabilities': sorted(self.protocol['caps']) if self.protocol else [], 'measurement_revision': self.state.measurement_revision}
+        result['command_control']['connection_context'] = self.broker.connection_context()
+        result['command_control']['controller_context'] = self.broker.controller_context()
         result['command_control']['protection_context'] = self.broker.protection_context()
         result['selected_usb'] = json.loads(self.selected_identity.encode()) if self.selected_identity else None
         return result
@@ -370,13 +376,18 @@ def create_app(settings=None):
         principal = identity(request)
         snapshot = await hub.snapshot()
         if principal.get('machine'):
-            return {'profile':{'name':hub.state.profile.name},
-                    'connection':{'connected':hub.state.connection.connected,'verified':hub.state.connection.verified},
+            return {'profile':{'name':snapshot['profile']['name']},
+                    'connection':{k:snapshot['connection'][k] for k in ('connected', 'verified')},
                     'derived':{'integration':snapshot['derived']['integration']}}
         return snapshot
+    def check_connection(body):
+        if not body or body.connection_context != hub.broker.connection_context():
+            raise HTTPException(409, 'Connection changed or missing. Refresh and review the selected port.')
+
     @app.post('/api/connect')
     async def connect(body: ConnectRequest, request: Request):
         session = identity(request, 'operator')
+        check_connection(body)
         if not body.port.strip():
             raise HTTPException(400, 'Port required.')
         if hub.state.connection.disconnecting or hub.broker.connection_lock.locked() or not hub.broker.queue.empty():
@@ -386,6 +397,8 @@ def create_app(settings=None):
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(409, str(exc))
         async with hub.broker.connection_lock:
+            identity(request, 'operator')
+            check_connection(body)
             hub.selected_uid = hub.store.metadata('central-uid') if hub.store.metadata('central-identity') == selected.encode() else None
             hub.selected_identity = selected
             hub.transport.resolve_port = hub.resolve_selected
@@ -394,29 +407,33 @@ def create_app(settings=None):
         store.audit(session['name'], 'connect', {'port': body.port.strip()})
         return await hub.snapshot()
     @app.post('/api/disconnect')
-    async def disconnect(request: Request):
+    async def disconnect(request: Request, body: ConnectionTarget | None = None):
         session = identity(request, 'operator')
+        check_connection(body)
         await hub.request_disconnect()
         store.audit(session['name'], 'disconnect-requested')
         return JSONResponse(await hub.snapshot(), status_code=202)
-    def submit(text, request, protection_context=None):
+    def submit(text, request, context=None):
         session = identity(request, 'operator')
         try:
-            return JSONResponse({'operation': hub.broker.submit(text, session['name'], request.cookies[COOKIE], protection_context)}, status_code=202)
+            return JSONResponse({'operation': hub.broker.submit(text, session['name'], request.cookies[COOKIE], context)}, status_code=202)
         except CommandError as exc:
             raise HTTPException(400, str(exc))
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
     @app.post('/api/command')
     async def command(body: CommandRequest, request: Request):
-        return submit(body.command, request, body.protection_context)
+        context = body.controller_context
+        if context is None and body.command.strip().upper().startswith("SET+PRMS="):
+            context = body.protection_context  # Existing PRMS clients already bind their review.
+        return submit(body.command, request, context)
     @app.post('/api/b-node')
     async def b_node(body: BNodeActionRequest, request: Request):
         try:
             text = b_node_command(body.action).text
         except CommandError as exc:
             raise HTTPException(400, str(exc))
-        return submit(text, request)
+        return submit(text, request, body.controller_context)
     @app.get('/api/operations/{operation_id}')
     async def operation(operation_id: str, request: Request):
         identity(request)
@@ -434,9 +451,10 @@ def create_app(settings=None):
         hub.broker.observed.clear()
         return {'operations': [hub.broker.submit('GET+' + key, session['name'], request.cookies[COOKIE]) for key in hub.state.profile.reconcile_keys]}
     @app.post('/api/acknowledge')
-    async def acknowledge(request: Request):
+    async def acknowledge(request: Request, body: ControllerTarget | None = None):
         session = identity(request, 'operator')
         try:
+            hub.broker.check_target(body.controller_context if body else None)
             hub.broker.acknowledge(session['name'])
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))

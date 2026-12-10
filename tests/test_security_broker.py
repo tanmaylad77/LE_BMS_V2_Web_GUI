@@ -1,3 +1,4 @@
+from conftest import identify_test_controller
 import asyncio
 import base64
 import hashlib
@@ -311,7 +312,7 @@ def test_connection_mutation_is_blocked_during_command_and_reconcile(operator_cl
     hub.state.connection.verified = True
     hub.protocol = {"boot":"a"*32, "caps":{"txn_capa", "txn_psoc", "txn_rtct"}, "last":0}
     monkeypatch.setattr(hub.transport, 'write', AsyncMock())
-    op = client.post('/api/command', json={'command': 'SET+PSOC=5000'}).json()['operation']
+    op = client.post('/api/command', json={'command': 'SET+PSOC=5000', **identify_test_controller(hub)}).json()['operation']
     assert client.post('/api/connect', json={'port': '/fake'}).status_code == 409
     for _ in range(100):
         final = client.get('/api/operations/' + op['id']).json()['operation']
@@ -320,7 +321,7 @@ def test_connection_mutation_is_blocked_during_command_and_reconcile(operator_cl
         time.sleep(.002)
     assert final['status'] == 'uncertain'
     assert client.post('/api/command', json={'command': 'SET+BCLR=1'}).status_code == 409
-    assert client.post('/api/acknowledge', json={}).status_code == 409
+    assert client.post('/api/acknowledge', json=identify_test_controller(app.state.hub)).status_code == 409
     replies = {'BCAP': '0,0,16', 'BORD': ','.join(['-']*16), 'CAPA': '280', 'PSOC': '5000', 'RCAP': '14000', 'RTCS': 'present=1,valid=1,lost=0,reason=ok,saved=1791230000,age=3600,maxage=86400,restore=restored'}
     async def reply(data):
         key = data.decode().strip()[4:]
@@ -335,7 +336,7 @@ def test_connection_mutation_is_blocked_during_command_and_reconcile(operator_cl
                 break
             time.sleep(.002)
         assert result['status'] == 'confirmed'
-    assert client.post('/api/acknowledge', json={}).status_code == 200
+    assert client.post('/api/acknowledge', json=identify_test_controller(app.state.hub)).status_code == 200
 
 
 def test_single_process_ownership(secured):
@@ -353,7 +354,7 @@ def test_reconcile_disconnected_or_suspended_returns_conflict_without_operations
     assert client.post('/api/reconcile', json={}).status_code == 409
     assert len(hub.broker.operations) == before
     # Disconnect admission is synchronous; no serial port is opened.
-    assert client.post('/api/disconnect', json={}).status_code == 202
+    assert client.post('/api/disconnect', json={'connection_context':hub.broker.connection_context()}).status_code == 202
     assert client.post('/api/reconcile', json={}).status_code == 409
     assert len(hub.broker.operations) == before
 
@@ -368,8 +369,26 @@ def test_acknowledge_rejects_stale_complete_observations(operator_client):
     broker.store.metadata('write-quarantine', '1')
     broker.observed.update({key: time.monotonic() for key in RECONCILE_KEYS})
     broker.observed['CAPA'] -= RECONCILE_MAX_AGE + 1
-    assert client.post('/api/acknowledge', json={}).status_code == 409
+    assert client.post('/api/acknowledge', json=identify_test_controller(app.state.hub)).status_code == 409
     assert broker.blocked and broker.store.metadata('write-quarantine') == '1'
     broker.observed['CAPA'] = time.monotonic()
-    assert client.post('/api/acknowledge', json={}).status_code == 200
+    assert client.post('/api/acknowledge', json=identify_test_controller(app.state.hub)).status_code == 200
     assert not broker.blocked
+
+
+def test_stale_browser_cannot_disconnect_clear_pause_or_start_capture(operator_client):
+    app, client = operator_client
+    hub = app.state.hub
+    hub.state.connection.connected = hub.state.connection.verified = True
+    identify_test_controller(hub)
+    previous = client.get('/api/state').json()['command_control']
+    hub.broker.invalidate('new serial session')
+    hub.broker.blocked = True
+    for route, body in (
+        ('/api/acknowledge', {'controller_context': previous['controller_context']}),
+        ('/api/b-node', {'action':'start_capture', 'controller_context': previous['controller_context']}),
+        ('/api/disconnect', {'connection_context': previous['connection_context']}),
+        ('/api/connect', {'port':'unopened', 'connection_context': previous['connection_context']}),
+    ):
+        assert client.post(route, json=body).status_code == 409
+    assert hub.broker.blocked and hub.broker.queue.empty() and hub.disconnect_task is None

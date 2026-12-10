@@ -220,11 +220,22 @@ direct USB/CAN access. Queryable capture drafts, a dedicated Cancel action and c
 complete capture and is not universal Cancel. See the
 [Central command contract](../../LE_BMS_A_V2_Central/docs/WEB_COMMAND_HANDLING_2026-10-08.md).
 
+## Binding an operator request to its controller
+
+Keep the context from the authenticated state snapshot used for the decision. Send it in the JSON request body with the existing operator session and CSRF token.
+
+| Endpoint | Context field | Source in the reviewed snapshot |
+| --- | --- | --- |
+| `POST /api/command` (all SETs), `POST /api/b-node` (capture start/stop/clear), `POST /api/acknowledge` | `controller_context` | `command_control.controller_context` |
+| `POST /api/connect`, `POST /api/disconnect` | `connection_context` | `command_control.connection_context`, available even while disconnected |
+
+For example, a Disable request contains `{"command":"SET+OPER=0","controller_context":"<reviewed value>"}`. Service restart, reconnect, controller replacement or a new boot invalidates the controller context. A missing or stale context returns HTTP 409 before queueing. A target change or operator revocation while queued produces a rejected operation before serial handoff. Review the new state before submitting again. Once bytes have been handed off, loss of confirmation can produce an uncertain outcome and pause writes.
+
 ## Charge and discharge permission
 
 On a supported operating V1 or V2 with atomic protection settings and `txn_oper`, **Settings → Charge and discharge** shows the current permission. Operators and admins can enable or disable operation. Other profiles omit the controls. The service polls `GET+OPER` and, when advertised by `can2_diag`, `GET+C2DG` every three seconds. Both reads participate in recovery review. The dashboard expires their values after six seconds.
 
-Enable requires a fresh inhibited readback and a matching source report with healthy settings, current, voltage and CAN status. With diagnostics available, the latest batch must also show successful transmission of inhibited limits. The controller checks its own inputs at handoff and can reject the request. A firmware trip or reboot requires a new explicit enable. A valid anchored SoC estimate can remain available while operation is inhibited.
+Enable requires a fresh inhibited readback and a matching source report with healthy settings, current, voltage and CAN status. With diagnostics available, the latest batch must also show successful transmission of inhibited limits. With `operate_readiness`, Enable also requires a fresh `SOUR.oready=1,oreason=ready` report. Earlier V1 operating firmware requires a fresh known 314 Ah, 16S6P, 1884 Ah configuration. The controller checks its own inputs at handoff and can reject the request. A firmware trip or reboot requires a new explicit enable. A valid anchored SoC estimate can remain available while operation is inhibited.
 
 Disable remains available with stale readings, a failed batch or a pre-existing write pause, subject to the same operator, verified connection and negotiated transaction checks. A successful disable preserves an existing pause. A timeout pauses writes without retry. Operation permission is volatile. Only a matching boot, transaction ID, key, value and RAM acknowledgement confirms the write. Use the subsequent permission and limit readings for the current state.
 

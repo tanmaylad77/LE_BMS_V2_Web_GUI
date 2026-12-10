@@ -1,3 +1,4 @@
+from conftest import identify_test_controller
 import pytest
 from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
@@ -71,9 +72,10 @@ def test_rtc_setting_wire_write_is_explicit_and_does_not_anchor_soc(monkeypatch,
     state.apply(parse_telemetry_line("OK+PSOC=5000"))
     state.apply(parse_telemetry_line("OK+SVAL=0"))
     monkeypatch.setattr(hub, "state", state)
-    write = AsyncMock()
+    from test_verified_transactions import SimulatedWrite
+    write = SimulatedWrite()
     monkeypatch.setattr(hub.transport, "write", write)
-    assert client.post("/api/command", json={"command": "SET+RTCT=1791230000"}).status_code == 202
+    assert client.post("/api/command", json={"command": "SET+RTCT=1791230000", **identify_test_controller(hub)}).status_code == 202
     for _ in range(50):
         if write.await_count:
             break

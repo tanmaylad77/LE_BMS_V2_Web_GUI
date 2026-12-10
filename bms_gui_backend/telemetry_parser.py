@@ -144,10 +144,14 @@ def parse_source_status(value: str) -> dict[str, Any] | None:
     result = {}
     for part in value.split(','):
         key, sep, item = part.partition('=')
-        if not sep or key not in names or key in result:
+        if not sep or key not in names | {"oready", "oreason"} or key in result:
             return None
         if key in enums:
             if item not in enums[key]: return None
+            result[key] = item
+        elif key == "oreason":
+            if item not in {"settings_fault", "geometry", "voltage", "current", "temperature", "can2", "zero_batch", "ready"}:
+                return None
             result[key] = item
         elif key == "shunt":
             if item != "unknown" and not re.fullmatch('[0-7]', item): return None
@@ -155,6 +159,10 @@ def parse_source_status(value: str) -> dict[str, Any] | None:
         else:
             if item not in {"0", "1"}: return None
             result[key] = item == "1"
+    if "oready" in result or "oreason" in result:
+        if not {"oready", "oreason"} <= result.keys() or result["oready"] != (result["oreason"] == "ready"):
+            return None
+        names.update(("oready", "oreason"))
     if set(result) == names - {"settings_fault"}:
         result["settings_fault"] = None  # Explicitly unknown on earlier source-status builds.
     return result if set(result) == names else None

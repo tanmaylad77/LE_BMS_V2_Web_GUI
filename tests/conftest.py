@@ -21,3 +21,11 @@ def operator_client(secured):
     assert result.status_code == 200
     client.headers['X-CSRF-Token'] = result.json()['csrf']
     return app, client
+
+def identify_test_controller(hub):
+    """Supply the identity normally established by the serial handshake."""
+    hub.state.connection.controller_uid = '001122334455'
+    hub.state.connection.last_connected_at = '2020-01-01T00:00:00+00:00'
+    if not hub.protocol:
+        hub.protocol = {'boot': 'a' * 32, 'caps': set(), 'last': 0}
+    return {'controller_context': hub.broker.controller_context()}

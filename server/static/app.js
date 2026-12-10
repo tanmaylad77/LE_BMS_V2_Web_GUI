@@ -235,27 +235,24 @@ function renderProfile(snapshot) {
   $("currentTitle").textContent = "Shunt currents";
   $("currentStreamLabel").hidden = raw;
   const telemetry = snapshot.telemetry || {};
-  let percent = Number.isFinite(telemetry.PSOC) ? Math.max(0, Math.min(100, telemetry.PSOC)) : null;
-  let label = typeof telemetry.SVAL !== "boolean" ? "--" : telemetry.SVAL ? "Trusted" : "Untrusted";
-  let color = label === "Trusted" ? "var(--good)" : label === "Untrusted" ? "var(--warn)" : "var(--muted)";
-  if (raw) {
-    const integration = snapshot.derived?.integration;
-    const estimate = integration?.soc;
-    const now = snapshotNow(snapshot);
-    const available = snapshot.connection?.connected === true && snapshot.connection.verified === true && !snapshot.connection.disconnecting && integration?.connected_verified === true && Date.parse(integration.observed_at) <= now &&
-      now < Date.parse(estimate?.valid_until) && Number.isFinite(estimate?.value_percent) &&
-      estimate.value_percent >= 0 && estimate.value_percent <= 100;
-    percent = available ? estimate.value_percent : null;
-    label = !available ? "Unavailable" : estimate.trusted && estimate.quality === "runtime_estimate" ? "Runtime estimate" : "Untrusted";
-    color = available ? "var(--warn)" : "var(--muted)";
-  }
+  const integration = snapshot.derived?.integration;
+  const estimate = integration?.soc;
+  const now = snapshotNow(snapshot);
+  const available = snapshot.connection?.verified === true && integration?.connected_verified === true &&
+    displayReceipt(snapshot, "PSOC", now, 6000) && Date.parse(integration.observed_at) <= now &&
+    now < Date.parse(estimate?.valid_until) && Number.isFinite(estimate?.value_percent) &&
+    estimate.value_percent >= 0 && estimate.value_percent <= 100;
+  const percent = available ? estimate.value_percent : null;
+  const trusted = available && estimate.trusted && estimate.quality === (raw ? "runtime_estimate" : "trusted_cumulative");
+  let label = !available ? "Unavailable" : !trusted ? "Untrusted" : raw ? "Runtime estimate" : "Trusted";
+  let color = !available ? "var(--muted)" : trusted && !raw ? "var(--good)" : "var(--warn)";
   if (features.source_status && (!source || source.settings_fault !== false)) {
     label = fault === true ? "Untrusted · settings fault" : "Unknown settings health";
     color = "var(--warn)";
   }
   $("svalChip").textContent = label;
   $("svalChip").style.color = color;
-  $("PSOC_RING").textContent = formatValue(raw ? percent : telemetry.PSOC, "%");
+  $("PSOC_RING").textContent = formatValue(percent, "%");
   $("socRing").style.setProperty("--soc-fill", `${percent ?? 0}%`);
   const limitStatus = fault === true ? "Settings fault · Charge and discharge inhibited" :
     !source ? "Controller status unavailable" : source.settings_fault !== false ? "Settings status unavailable" :
@@ -271,7 +268,7 @@ function renderProfile(snapshot) {
     const value = telemetry[key];
     const recent = live && elapsed >= 0 && elapsed < 6000
       && (!snapshot.connection.last_connected_at || at >= Date.parse(snapshot.connection.last_connected_at));
-    $(key).textContent = features.operation && (!recent || !Number.isFinite(value) || value < 0)
+    $(key).textContent = (!recent || !Number.isFinite(value) || value < 0)
       ? "Unavailable" : formatValue(value, units[key]);
   }
   $("operationSettings").hidden = !features.operation;
@@ -550,20 +547,9 @@ function render(snapshot) {
   for (const error of [state.connectionError, state.portsError]) if (error) $("portStatus").textContent += ` · ${error}`;
   $("lastLine").textContent = `Last line: ${formatTime(connection.last_line_at)}`;
   $("bootChip").textContent = formatBoot(telemetry.BOOT);
-  $("VPCK").textContent = formatValue(telemetry.VPCK, units.VPCK);
   // Current Central emits placeholder temperature extrema without a validity contract.
   for (const key of ["TCLT", "TCHT"]) $(key).textContent = "Unavailable";
   for (const key of ["TCLN", "TCHN"]) $(key).textContent = "--";
-  for (const key of ["VLCK", "ICLK", "TLCK"]) {
-    const el = $(key);
-    el.textContent = formatValue(telemetry[key]);
-    el.style.color = typeof telemetry[key] !== "boolean" ? "var(--muted)" : telemetry[key] ? "var(--bad)" : "var(--good)";
-  }
-
-  if (controllerFeatures(snapshot).temperature_source === "external") {
-    for (const key of ["TCLT", "TCHT", "TLCK"]) $(key).textContent = "Unavailable";
-    $("TLCK").style.color = "var(--muted)";
-  }
   syncBNodePolling(snapshot);
   renderBNode(derived.b_node || {}, snapshot);
   renderRtc(snapshot);
@@ -1461,8 +1447,15 @@ function syncBNodePolling(snapshot) {
   }
 }
 
+function commandBody(command) {
+  return /^\s*SET\+/i.test(command) ? {command, controller_context: state.latest?.command_control?.controller_context} : {command};
+}
+
 function enqueueBNodeRequest(path, body, epoch = state.bnode.epoch) {
   const sessionEpoch = state.sessionEpoch;
+  if (body.command) body = commandBody(body.command);
+  else if (["start_capture", "stop_capture", "clear_order"].includes(body.action))
+    body = {...body, controller_context: state.latest?.command_control?.controller_context};
   const run = state.bnode.queue.catch(() => {}).then(() => {
     if (sessionEpoch !== state.sessionEpoch || !state.bnode.enabled || epoch !== state.bnode.epoch) return null;
     return api(path, { method: "POST", body: JSON.stringify(body) });
@@ -1686,7 +1679,7 @@ function renderCurrent(snapshot) {
   const telemetry = snapshot.telemetry || {};
   const recent = (key, ms) => displayReceipt(snapshot, key, now, ms);
   const packLive = snapshot.connection?.verified === true && snapshot.derived?.integration?.connected_verified === true &&
-    recent("IPCK") && Number.isFinite(telemetry.IPCK) && recent("ICLK", 6000) && telemetry.ICLK === false &&
+    recent("IPCK") && Number.isFinite(telemetry.IPCK) && Math.abs(telemetry.IPCK) <= 21474836.48 && recent("ICLK", 6000) && telemetry.ICLK === false &&
     (features.source_status ? source?.cfresh === true && live(selected) : readings.some(live));
   // STAT and IPCK arrive on separate lines. Only show a direction when both agree.
   const expected = telemetry.IPCK > 0 ? "Charging" : telemetry.IPCK < 0 ? "Discharging" : "Idle";
@@ -1699,10 +1692,21 @@ function renderCurrent(snapshot) {
   }
   $("IPCK").textContent = packLive ? formatValue(telemetry.IPCK, "A") : "Unavailable";
   const cells = snapshot.derived?.cells;
-  const powerLive = packLive && recent("WPCK") && recent("VPCK") && recent("VCEL") && recent("VFRESH") &&
+  const voltageLive = snapshot.connection?.verified === true && recent("VPCK") && recent("VCEL") && recent("VFRESH") &&
     Number.isFinite(telemetry.VPCK) && (!features.source_status || source?.vfresh === true) &&
-    cells?.length === (snapshot.profile?.cell_count || 16) && cells.every(cell => cell.stale === false);
-  $("WPCK").textContent = powerLive && Number.isFinite(telemetry.WPCK) ? formatValue(telemetry.WPCK, "W") : "Unavailable";
+    cells?.length === (snapshot.profile?.cell_count || 16) && cells.every(cell => cell.stale === false && Number.isInteger(cell.millivolts)) &&
+    Math.round(telemetry.VPCK * 100) === Math.round(cells.reduce((sum, cell) => sum + cell.millivolts, 0) / 10);
+  $("VPCK").textContent = voltageLive ? formatValue(telemetry.VPCK, "V") : "Unavailable";
+  const watts = voltageLive && packLive ? Math.trunc(Math.round(telemetry.VPCK * 100) * Math.round(telemetry.IPCK * 100) / 10000) : null;
+  $("WPCK").textContent = watts !== null ? formatValue(watts, "W") : "Unavailable";
+  for (const key of ["VLCK", "ICLK", "TLCK"]) {
+    const health = key === "VLCK" ? voltageLive : key === "ICLK" ? packLive :
+      recent("TCLN") && snapshot.updated_at.TCLN >= snapshot.updated_at.ICLK;
+    const known = (telemetry[key] === true || health) && snapshot.connection?.verified === true && recent(key, 6000) && typeof telemetry[key] === "boolean" &&
+      (key !== "TLCK" || features.temperature_source !== "external");
+    $(key).textContent = known ? formatValue(telemetry[key]) : "Unavailable";
+    $(key).style.color = !known ? "var(--muted)" : telemetry[key] ? "var(--bad)" : "var(--good)";
+  }
   const held = readings.filter(row => row[stream + "Held"]);
   if (held.length) {
     const oldest = held.map(row => row[stream + "At"]).sort()[0];
@@ -2037,7 +2041,7 @@ function renderProtection(snapshot) {
   const schema = features.protection || (legacy.length ? (features.temperature_source === "b_nodes" ? "v2" : "v1") : null);
   const verified = snapshot.connection?.verified === true && snapshot.connection.connected && !snapshot.connection.disconnecting;
   const identity = JSON.stringify([state.sessionEpoch, snapshot.connection?.last_connected_at,
-    snapshot.command_control?.generation, snapshot.command_control?.protection_context, snapshot.connection?.controller_uid, snapshot.profile?.name, schema, !!features.protection, verified]);
+    snapshot.command_control?.generation, snapshot.command_control?.controller_context, snapshot.connection?.controller_uid, snapshot.profile?.name, schema, !!features.protection, verified]);
   if (state.protection?.identity !== identity) {
     clearProtection();
     state.protection.identity = identity;
@@ -2112,7 +2116,7 @@ function renderProtection(snapshot) {
   const enabled = operation?.permission === 1 && snapshotNow(snapshot) < Date.parse(operation.valid_until);
   const fresh = snapshotNow(snapshot) < Date.parse(snapshot.derived?.protection_save_until);
   const block = paused ? "Writes paused. Review controller state in Debug." :
-    !snapshot.command_control?.protection_context ? "Reconnect and review device settings." :
+    !snapshot.command_control?.controller_context ? "Reconnect and review device settings." :
     !receipt.current || !actual ? "Read current device settings before setting limits." :
     actual.rev >= 0xffffffff ? "Settings revision exhausted." :
     enabled ? "Disable operation before setting limits." :
@@ -2161,7 +2165,7 @@ async function protectionAction(action) {
     for (const request of commands) {
       if (state.protection !== editor) return;
       const body = {command: request};
-      if (action === "save") body.protection_context = reviewed.context;
+      if (action === "save") body.controller_context = reviewed.context;
       const result = await api("/api/command", {method: "POST", body: JSON.stringify(body)}, operation => {
         if (state.protection !== editor) return;
         op = operation;
@@ -2202,7 +2206,7 @@ async function protectionAction(action) {
       if (version !== editor.editVersion || editor.reviewSuperseded || baseline !== protectionBaseline(actual) || onStart !== draft.payload)
         throw new Error("Device settings or draft changed. Review again.");
       if (!draft.changes || (!draft.changes.length && actual.fault !== 1)) throw new Error(draft.error || "No changes to set.");
-      editor.review = {payload: draft.payload, values: draft.values, baseline, context: state.latest.command_control?.protection_context};
+      editor.review = {payload: draft.payload, values: draft.values, baseline, context: state.latest.command_control?.controller_context};
       $("protectionResult").textContent = lastAction(op, "Reviewed protection limits");
       $("protectionChanges").replaceChildren();
       if (actual.fault === 1) {
@@ -2248,7 +2252,7 @@ function renderPackSettings(snapshot) {
   $("directionForm").hidden = !features.direction;
   const connection = snapshot.connection || {};
   const draftKey = JSON.stringify([state.sessionEpoch, connection.connected, connection.port, connection.controller_uid,
-    connection.last_connected_at, snapshot.command_control?.generation, snapshot.profile?.name]);
+    connection.last_connected_at, snapshot.command_control?.generation, snapshot.command_control?.controller_context, snapshot.profile?.name]);
   if (state.configDraftKey !== draftKey) {
     state.configDraftKey = draftKey;
     state.configBusy = false;
@@ -2389,7 +2393,7 @@ async function sendPackCommand(command, readback) {
       $("settingsResult").textContent = operationUpdate(op);
   };
   try {
-    const result = await api("/api/command", {method:"POST", body:JSON.stringify({command})}, report);
+    const result = await api("/api/command", {method:"POST", body:JSON.stringify(commandBody(command))}, report);
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     if (!result.operation) throw new Error("No confirmation received.");
     if (!check && sequence === state.settingsRequest) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
@@ -2449,7 +2453,7 @@ async function sendCurrentCommand(command, fromSettings = true) {
       $("settingsResult").textContent = operationUpdate(op);
   };
   try {
-    const result = await api("/api/command", { method: "POST", body: JSON.stringify({ command }) }, report);
+    const result = await api("/api/command", { method: "POST", body: JSON.stringify(commandBody(command)) }, report);
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     if (!result.operation) throw new Error("No confirmation received.");
     if (anchor) {
@@ -2501,7 +2505,7 @@ async function changeSerialConnection(action, port = "") {
   applyPermissions();
   let accepted = false;
   try {
-    await api(`/api/${action}`, { method: "POST", body: JSON.stringify(action === "connect" ? { port } : {}) });
+    await api(`/api/${action}`, { method: "POST", body: JSON.stringify({connection_context: state.latest?.command_control?.connection_context, ...(action === "connect" ? {port} : {})}) });
     accepted = true;
     // A fast close can publish its final WS state before HTTP 202 arrives.
     // Re-read state instead of installing that intermediate acknowledgement.
@@ -2556,7 +2560,7 @@ async function boot() {
     state.recovery.busy = true; state.recovery.error = "";
     applyPermissions();
     try {
-      const result = await api(`/api/${action}`, {method: "POST"});
+      const result = await api(`/api/${action}`, {method: "POST", body: JSON.stringify({controller_context: state.latest?.command_control?.controller_context})});
       if (epoch !== state.sessionEpoch) return;
       for (const operation of result.operations || []) showOperation(operation);
       if (action === "reconcile") {
@@ -2665,7 +2669,7 @@ async function boot() {
         if ($("commandError").textContent) return;
       } else await api("/api/command", {
         method: "POST",
-        body: JSON.stringify({ command }),
+        body: JSON.stringify(commandBody(command)),
       });
       if (epoch === state.sessionEpoch && $("commandInput").value === command) $("commandInput").value = "";
     } catch (error) {

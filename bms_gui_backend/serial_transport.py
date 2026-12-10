@@ -112,11 +112,13 @@ class SerialTransport:
         """Stop the read/reopen loop without closing a port owned by an OS write."""
         self._stop_event.set()
 
-    async def write(self, data: bytes) -> None:
+    async def write(self, data: bytes, *, before_handoff: Callable[[], None] | None = None) -> None:
         async with self._write_lock:
             if self._stop_event.is_set() or not self.connected or self._serial is None:
                 raise RuntimeError("Serial port is not connected.")
             serial_obj = self._serial
+            if before_handoff is not None:
+                before_handoff()
             def handoff():
                 written = serial_obj.write(data)
                 if written != len(data):

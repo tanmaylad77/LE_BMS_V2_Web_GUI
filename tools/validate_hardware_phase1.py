@@ -75,7 +75,7 @@ async def run(args):
     async def line(value):
         record('rx', line=value, generation=hub.broker.generation)
         await original_line(value)
-    async def write(data):
+    async def write(data, *, before_handoff=None):
         text = data.decode().strip()
         if not text.startswith('GET+'):
             capture = hub.state.snapshot()['derived']['b_node']['capture']
@@ -84,7 +84,7 @@ async def run(args):
                 raise RuntimeError('Live harness blocked a non-read command without safe refusal conditions.')
         record('tx-attempt', command=text, generation=hub.broker.generation)
         transmissions.append(text)
-        await original_write(data)
+        await original_write(data, before_handoff=before_handoff)
         record('tx-handoff', command=text, generation=hub.broker.generation)
     hub.transport.on_line, hub.transport.write = line, write
     server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=args.http_port, proxy_headers=False, log_level='warning', access_log=False))
@@ -106,10 +106,18 @@ async def run(args):
         if label:
             snapshots[label] = data
         return data
+    async def connection_target(c):
+        return {'connection_context': (await snapshot(c))['command_control']['connection_context']}
+
     async def wait_idle():
         await asyncio.wait_for(hub.broker.queue.join(), 40)
-    async def operation(c, command):
-        response = await c.post('/api/command', json={'command': command})
+    async def operation(c, command, reviewed=None):
+        body = {'command': command}
+        if command.startswith('SET+'):
+            if not reviewed or not reviewed['command_control'].get('controller_context'):
+                raise RuntimeError('Review a verified controller snapshot before submitting a write.')
+            body['controller_context'] = reviewed['command_control']['controller_context']
+        response = await c.post('/api/command', json=body)
         if response.status_code != 202:
             record('submission', command=command, http=response.status_code, detail=response.json())
             return {'status': 'http-rejected', 'http': response.status_code, 'command': command, 'detail': response.json()}
@@ -168,7 +176,7 @@ async def run(args):
         await latest(viewer_ws, 1)
         await latest(second_ws, 1)
         check('two_clients_subscribe_without_serial_tx', len(transmissions) == before)
-        response = await operator.post('/api/connect', json={'port': identity['device']})
+        response = await operator.post('/api/connect', json={**await connection_target(operator), 'port': identity['device']})
         response.raise_for_status()
         for _ in range(100):
             if (await snapshot(operator))['connection']['connected']:
@@ -192,7 +200,7 @@ async def run(args):
         if not args.skip_capture_refusal and capture.get('active') is False and capture.get('live_count') == 0 and not baseline['command_control']['writes_paused']:
             await operation(operator, 'GET+BCAP')
             before_order = (await snapshot(operator))['telemetry'].get('BORD')
-            op = await operation(operator, 'SET+BCAP=1')
+            op = await operation(operator, 'SET+BCAP=1', baseline)
             await operation(operator, 'GET+BORD')
             after_order = (await snapshot(operator))['telemetry'].get('BORD')
             check('safe_capture_start_refusal', op['status'] == 'rejected' and before_order == after_order, operation=op, saved_order_unchanged=before_order == after_order)
@@ -218,7 +226,7 @@ async def run(args):
         check('logout_http_and_live_socket', response.status_code == 200 and await closed(viewer_ws) == 4401 and (await viewer.get('/api/state')).status_code == 401)
         await wait_idle()
         generation = (await snapshot(operator))['command_control']['generation']
-        response = await operator.post('/api/disconnect', json={})
+        response = await operator.post('/api/disconnect', json=await connection_target(operator))
         response.raise_for_status()
         for _ in range(100):
             disconnected = await snapshot(operator)
@@ -226,20 +234,20 @@ async def run(args):
                 break
             await asyncio.sleep(.05)
         check('logical_disconnect_resets_snapshot', not disconnected['connection']['connected'] and disconnected['telemetry'] == {} and disconnected['updated_at'] == {} and disconnected['command_control']['generation'] > generation, snapshot=disconnected)
-        response = await operator.post('/api/connect', json={'port': '/dev/cu.le_bms_phase1_nonexistent'})
+        response = await operator.post('/api/connect', json={**await connection_target(operator), 'port': '/dev/cu.le_bms_phase1_nonexistent'})
         response.raise_for_status()
         await asyncio.sleep(1.2)
         missing = await snapshot(operator)
         tx_before = len(transmissions)
         op = await operation(operator, 'GET+CAPA')
         check('missing_device_no_command_handoff', not missing['connection']['connected'] and bool(missing['connection']['error']) and op['status'] == 'rejected' and len(transmissions) == tx_before, operation=op, connection=missing['connection'])
-        await operator.post('/api/disconnect', json={})
+        await operator.post('/api/disconnect', json=await connection_target(operator))
         for _ in range(100):
             if not (await snapshot(operator))['connection'].get('disconnecting'):
                 break
             await asyncio.sleep(.05)
         rediscovered = discover(args.identity)
-        response = await operator.post('/api/connect', json={'port': rediscovered['device']})
+        response = await operator.post('/api/connect', json={**await connection_target(operator), 'port': rediscovered['device']})
         response.raise_for_status()
         for _ in range(100):
             if (await snapshot(operator))['connection']['connected']:

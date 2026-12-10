@@ -22,6 +22,7 @@ class FirmwareProfile:
     legacy_counting: bool = False
     protection_profile: str | None = None
     operation_supported: bool = False
+    operate_readiness: bool = False
     can2_diagnostics_supported: bool = False
     direction_supported: bool = False
     pack_config_supported: bool = False
@@ -82,7 +83,9 @@ class FirmwareProfile:
         expected = {"profile":"v1" if raw else "v2", "voltage":"bq76972" if raw else "b_nodes",
                     "current":"legacy_raw" if raw else "cumulative", "temperature":self.temperature_source,
                     "rtc":"ds3231" if self.rtc_supported else "unsupported"}
-        return isinstance(source, dict) and all(source.get(key) == value for key,value in expected.items()) and source.get("soc") in ({"untrusted","runtime_estimate"} if raw else {"untrusted","cumulative"})
+        if not isinstance(source, dict) or (self.operate_readiness and type(source.get("oready")) is not bool):
+            return False
+        return all(source.get(key) == value for key,value in expected.items()) and source.get("soc") in ({"untrusted","runtime_estimate"} if raw else {"untrusted","cumulative"})
 
     def features(self) -> dict[str, object]:
         return {"victron_temperature_default_c": self.victron_temperature_default_c, "experimental": self.experimental, "capture": self.capture_supported, "rtc": self.rtc_supported,
@@ -173,12 +176,13 @@ def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
     def schema(version):
         return version if "txn_prms" in caps and schemas == {"prms_" + version} else None
     if model == CENTRAL_V2_PROFILE.name:
-        return replace(CENTRAL_V2_PROFILE, protection_profile=schema("v2"), operation_supported=bool(schema("v2") and "txn_oper" in caps), source_status_supported="source_status" in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
+        return replace(CENTRAL_V2_PROFILE, protection_profile=schema("v2"), operate_readiness={"txn_oper","operate_readiness"}.issubset(caps), operation_supported=bool(schema("v2") and "txn_oper" in caps), source_status_supported="source_status" in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
     if model == CENTRAL_V1_PROFILE.name and {"source_status", "voltage_bmic", "current_legacy", "temperature_external"}.issubset(caps):
         return replace(
             CENTRAL_V1_PROFILE,
             protection_profile=schema("v1"),
             operation_supported="txn_oper" in caps,
+            operate_readiness={"txn_oper","operate_readiness"}.issubset(caps),
             can2_diagnostics_supported="can2_diag" in caps,
             legacy_counting={"legacy_counting", "txn_psoc"}.issubset(caps),
             victron_temperature_default_c=10 if "victron_temp_default_10c" in caps else None,
