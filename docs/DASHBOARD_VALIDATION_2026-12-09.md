@@ -325,3 +325,14 @@ checks and fifteen final integration checks passed. The pack remained 16S6P,
 1,884 Ah, Normal direction, protection revision 9 with a 130 A charge taper,
 trusted SoC and enabled 200/250 A limits. Cell/shunt data stayed fresh and the
 CAN transmit error count stayed at zero. No firmware change was made.
+
+The subsequent UI refinement at `1381b7a` renames the panel **Pack Capacity
+Setting** and uses **Currently:** for both capacity and direction. Tab entry
+is horizontal: later tabs enter from the right, earlier tabs from the left,
+over 16 px and 160 ms. Rapid navigation cancels the previous entry; selecting
+the active tab or receiving telemetry does not replay it. All 110 frontend
+tests passed. Native Windows checks at 1440/320 px, with reduced motion still
+reported, verified both directions, rapid cancellation, zero vertical movement,
+no horizontal overflow during animation, green readbacks and the one-second
+login fade. All fifteen integration checks passed again. This static deployment
+retained the existing backend process and serial session.
