@@ -447,3 +447,23 @@ The normal Windows startup task was restored and remained running. Temporary
 inspection resources and transfers were removed; private evidence remains on
 the Mac. Receiver and physical V2 qualification are recorded separately by
 Central and were not established by these GUI checks.
+## Cerbo extrema and master-hold follow-up — 10 December 2026
+
+GUI `bdaab7938eeb7caba9491e62ff073cb1da869eae` is deployed with Central
+`e947a35998469dd8b86ac1c60511d403b314ec00`. The incident's zero limits were actual
+controller readback. The GUI now distinguishes master permission from
+directional limits, shows the fresh negotiated hold reason, clears stale cell
+extrema, and permits an explicit capability-gated `GET+C2FL` diagnostic read.
+
+All 320 host tests and 122 frontend tests passed; nine Windows-only host tests
+were skipped on the Mac. Eleven native Windows browser checks passed for
+retained CAN hold reason, independent charge/discharge limits, older-firmware
+fallback, stale master/extrema data, and desktop/mobile layouts without errors
+or overflow. These isolated browser fixtures made no controller writes.
+Eighteen final live integration checks passed. The restarted backend verified
+the new controller, preserved settings, and fresh enabled operation. Retained
+CAN diagnostics were read successfully through the authenticated broker.
+
+Private evidence stays on the Mac under
+`~/.local/state/le-bms-remote/beelink/endpoint-extrema-20261210/`. Physical receiver
+inspection and endpoint enforcement remain distinct from browser validation.
