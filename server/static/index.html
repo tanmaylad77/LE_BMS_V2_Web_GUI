@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=28" />
+    <link rel="stylesheet" href="/static/styles.css?v=29" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -53,7 +53,7 @@
           <section class="panel pack-hero">
             <div class="pack-title">
               <h2>Pack</h2>
-              <span id="STAT" class="pill">--</span>
+              <span id="STAT" class="pack-status" data-state="unavailable">Unavailable</span>
             </div>
             <div class="soc-meter" id="socRing">
               <div>
@@ -406,6 +406,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=38"></script>
+    <script src="/static/app.js?v=39"></script>
   </body>
 </html>

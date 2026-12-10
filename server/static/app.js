@@ -377,6 +377,8 @@ function clearAccount(message = "") {
   if (socket) socket.close();
   state.latest = null;
   state.snapshotClock = null;
+  $("STAT").textContent = "Unavailable";
+  $("STAT").dataset.state = "unavailable";
   $("cellVoltageOverflow").textContent = "";
   $("cellVoltageOverflow").hidden = true;
   $("voltageChart").setAttribute("aria-label", "Cell voltages");
@@ -540,7 +542,7 @@ function render(snapshot) {
   for (const error of [state.connectionError, state.portsError]) if (error) $("portStatus").textContent += ` · ${error}`;
   $("lastLine").textContent = `Last line: ${formatTime(connection.last_line_at)}`;
   $("bootChip").textContent = formatBoot(telemetry.BOOT);
-  for (const key of ["VPCK", "RCAP", "STAT"]) {
+  for (const key of ["VPCK", "RCAP"]) {
     $(key).textContent = formatValue(telemetry[key], units[key]);
   }
   // Current Central emits placeholder temperature extrema without a validity contract.
@@ -1581,6 +1583,14 @@ function renderCurrent(snapshot) {
   const packLive = snapshot.connection?.verified === true && snapshot.derived?.integration?.connected_verified === true &&
     recent("IPCK") && Number.isFinite(telemetry.IPCK) && recent("ICLK", 6000) && telemetry.ICLK === false &&
     (features.source_status ? source?.cfresh === true && live(selected) : readings.some(live));
+  // STAT and IPCK arrive on separate lines. Only show a direction when both agree.
+  const expected = telemetry.IPCK > 0 ? "Charging" : telemetry.IPCK < 0 ? "Discharging" : "Idle";
+  const status = packLive && recent("STAT") && telemetry.STAT === expected ? expected : "Unavailable";
+  const badge = $("STAT");
+  if (badge.textContent !== status) {
+    badge.textContent = status;
+    badge.dataset.state = status.toLowerCase();
+  }
   $("IPCK").textContent = packLive ? formatValue(telemetry.IPCK, "A") : "Unavailable";
   const cells = snapshot.derived?.cells;
   const powerLive = packLive && recent("WPCK") && recent("VPCK") && recent("VCEL") && recent("VFRESH") &&

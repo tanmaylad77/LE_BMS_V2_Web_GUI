@@ -1737,3 +1737,38 @@ test('serial log caps snapshots and clear history; Debug reuses DOM rows across 
   view.run(data,'state.activePage="debug"; renderLog(state.latest.raw_log)');
   assert.equal(box.children.length,3);
 });
+
+test('Pack status follows verified live direction and expires even when no snapshot arrives', () => {
+  const data = v1Snapshot(), view = dashboard();
+  const at = Date.parse(data.updated_at.SOUR), advance = clock(view, at);
+  const stamp = new Date(at).toISOString();
+  data.derived.integration = {observed_at:stamp, connected_verified:true};
+  data.telemetry.ICLK = false;
+  for (const key of ['STAT','IPCK','ICLK','ISHN','CFRESH']) data.updated_at[key] = stamp;
+  const check = expected => {
+    const badge = view.elements.get('STAT');
+    assert.equal(badge.textContent, expected);
+    assert.equal(badge.dataset.state, expected.toLowerCase());
+  };
+  for (const [status, current] of [['Idle',0], ['Discharging',-0.35], ['Charging',0.35]]) {
+    Object.assign(data.telemetry, {STAT:status, IPCK:current});
+    data.derived.shunts[1].raw_amps = current;
+    view.run(data); check(status);
+  }
+  for (const [object, field, invalid] of [
+    [data.telemetry,'STAT','invalid'], [data.telemetry,'STAT','Discharging'],
+    [data.telemetry,'ICLK',true], [data.telemetry.SOUR,'cfresh',false],
+    [data.telemetry.SOUR,'settings_fault',true], [data.connection,'verified',false],
+    [data.connection,'connected',false], [data.connection,'disconnecting',true],
+    [data.updated_at,'STAT',new Date(at-3001).toISOString()],
+    [data.updated_at,'STAT',new Date(at+1).toISOString()],
+    [data.updated_at,'STAT',undefined],
+    [data.connection,'last_connected_at',new Date(at+1).toISOString()],
+  ]) {
+    const original = object[field];
+    object[field] = invalid; view.run(data); check('Unavailable');
+    object[field] = original; view.run(data); check('Charging');
+  }
+  advance(2500); view.run(data,'refreshAgeChips()'); check('Charging');
+  advance(501); view.run(data,'refreshAgeChips()'); check('Unavailable');
+});

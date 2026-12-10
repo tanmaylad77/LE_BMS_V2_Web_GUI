@@ -358,6 +358,27 @@ body.light .brand img { filter: brightness(0); }
   margin-bottom: 0;
 }
 
+.pack-status {
+  display: inline-flex;
+  align-items: center;
+  padding: .25em .65em;
+  border: 1px solid var(--muted);
+  background: var(--panel-soft);
+  color: var(--text);
+  font-size: clamp(1.125rem, 1rem + .55vw, 1.5rem);
+  font-weight: 750;
+  line-height: 1.2;
+}
+
+.pack-status[data-state="charging"], .pack-status[data-state="discharging"] {
+  background: var(--good);
+  border-color: transparent;
+  color: #081611;
+}
+.pack-status[data-state="discharging"] { background: #81b5ff; }
+body.light .pack-status[data-state="charging"] { background: #17663b; color: white; }
+body.light .pack-status[data-state="discharging"] { background: #205a9e; color: white; }
+
 .cell-summary {
   grid-area: cells;
 }
