@@ -389,7 +389,7 @@ change or backend restart was required. Raw evidence remains privately on the Ma
 
 Revision `001764d` replaces the Pack's Remaining Ah tile with **Average
 temperature** in °C. The verified external-temperature profile displays its
-advertised 10°C setting with a small **Configured** label. This is a configured
+advertised 10°C setting. This is a configured
 value, not a sensor measurement, so it does not expire with measurement traffic.
 Disconnecting or losing verification makes the tile unavailable.
 
