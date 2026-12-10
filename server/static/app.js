@@ -8,7 +8,7 @@ const state = {
   settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), packChecks: {}, socConfirmedAt: null, operationPending: null,
   logKeys: [],
   heatmapHover: null,
-  lastTempUpdatedAt: null,
+  lastTempUpdatedAt: null, packTemperatureSample: null,
   tempFlashAt: new Map(),
   lastVcelUpdatedAt: null,
   voltageFlashAt: new Map(),
@@ -293,6 +293,7 @@ function renderProfile(snapshot) {
   for (const element of document.querySelectorAll('.node-summary, .bnode-panel, .order-panel')) element.hidden = !features.capture;
   for (const element of document.querySelectorAll('.rtc-panel')) element.hidden = !features.rtc;
   for (const element of document.querySelectorAll('.heatmap-panel, .measured-temperature')) element.hidden = features.temperature_source === "external";
+  renderPackTemperature(snapshot, features);
   const configuredTemperature = features.victron_temperature_default_c;
   $("externalTemperature").hidden = features.temperature_source !== "external" || !Number.isFinite(configuredTemperature);
   $("victronTemperatureDefault").textContent = Number.isFinite(configuredTemperature) ? `${configuredTemperature} °C · Configured` : "";
@@ -377,6 +378,8 @@ function clearAccount(message = "") {
   if (socket) socket.close();
   state.latest = null;
   state.snapshotClock = null;
+  state.packTemperatureSample = null;
+  $("packTemperatureSource").hidden = true;
   $("STAT").textContent = "Unavailable";
   $("STAT").dataset.state = "unavailable";
   $("socRing").dataset.flow = "unavailable";
@@ -546,9 +549,7 @@ function render(snapshot) {
   for (const error of [state.connectionError, state.portsError]) if (error) $("portStatus").textContent += ` · ${error}`;
   $("lastLine").textContent = `Last line: ${formatTime(connection.last_line_at)}`;
   $("bootChip").textContent = formatBoot(telemetry.BOOT);
-  for (const key of ["VPCK", "RCAP"]) {
-    $(key).textContent = formatValue(telemetry[key], units[key]);
-  }
+  $("VPCK").textContent = formatValue(telemetry.VPCK, units.VPCK);
   // Current Central emits placeholder temperature extrema without a validity contract.
   for (const key of ["TCLT", "TCHT"]) $(key).textContent = "Unavailable";
   for (const key of ["TCLN", "TCHN"]) $(key).textContent = "--";
@@ -626,6 +627,56 @@ function normalizeTemperatureSeries(values) {
   if (!Array.isArray(values) || ![256, 384].includes(values.length)) return [];
   // Backend values are already degrees C. Never infer units from a reading.
   return values.map((value) => Number.isFinite(value) ? value : null);
+}
+
+function renderPackTemperature(snapshot, features) {
+  const connection = snapshot.connection;
+  const verified = connection?.connected === true && connection.verified === true && !connection.disconnecting &&
+    snapshot.command_control?.verified !== false;
+  const configured = verified && features.temperature_source === "external" && Number.isFinite(features.victron_temperature_default_c);
+  $("packTemperatureSource").hidden = !configured;
+  let text = "Unavailable";
+  if (verified && features.temperature_source === "b_nodes" && features.protection === "v2") {
+    const average = measuredPackTemperature(snapshot);
+    if (average !== null) text = average.toFixed(1) + " °C";
+  } else {
+    state.packTemperatureSample = null;
+    if (configured) text = features.victron_temperature_default_c + " °C";
+  }
+  $("packTemperature").textContent = text;
+}
+
+function measuredPackTemperature(snapshot) {
+  const at = snapshot.updated_at || {}, values = snapshot.telemetry || {};
+  const now = snapshotNow(snapshot);
+  const current = (key, limit) => displayReceipt(snapshot, key, now, limit);
+  // Central sends ICLK, optional thermal summaries, TLCK, then the slower TEMP
+  // packet. TEMP alone can contain retained channels from disconnected nodes.
+  const identity = JSON.stringify([snapshot.connection.controller_uid, snapshot.connection.last_connected_at,
+    snapshot.command_control?.generation, snapshot.profile?.name]);
+  if (!current("TEMP", 15000) || !current("TCLN", 3000) || !current("ICLK", 3000) ||
+      !Number.isInteger(values.TCLN) || values.TCLN < 0 || values.TCLN >= 384 ||
+      (at.TLCK >= at.ICLK && at.TCLN < at.ICLK)) {
+    state.packTemperatureSample = null;
+    return null;
+  }
+  const sample = state.packTemperatureSample;
+  if (sample?.at === at.TEMP && sample.identity === identity) return sample.average;
+  // Only the conditional summary in the same emission certifies a new array.
+  if (!(at.ICLK <= at.TCLN && at.TCLN <= at.TLCK && at.TLCK <= at.TEMP)) return null;
+  const temps = normalizeTemperatureSeries(values.TEMP);
+  const stride = temps.length / 16;
+  let total = 0, count = 0;
+  for (let i = 0; i < temps.length; i++) {
+    const celsius = temps[i];
+    if (i % stride < 16 && Number.isFinite(celsius) && celsius >= -40 && celsius <= 125) {
+      total += celsius;
+      count++;
+    }
+  }
+  const average = count ? total / count : null;
+  state.packTemperatureSample = {identity, at:at.TEMP, average};
+  return average;
 }
 
 const cellVoltageChart = {

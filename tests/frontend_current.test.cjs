@@ -2007,3 +2007,47 @@ test('Dashboard SoC pulse follows verified pack direction and trust while fill f
   data.connection.connected=false; view.run(data);
   assert.equal(bar.dataset.flow,'unavailable'); assert.ok(!('data-trusted' in bar.attributes));
 });
+
+test('Pack temperature labels only the verified external profile default as configured', () => {
+  const view=dashboard(), data=v1Snapshot();
+  data.profile.features.victron_temperature_default_c=10;
+  data.telemetry.TEMP=Array(384).fill(42);
+  view.run(data);
+  const tile=view.elements.get('packTemperature'), source=view.elements.get('packTemperatureSource');
+  assert.equal(tile.textContent,'10 °C'); assert.equal(source.hidden,false);
+  data.connection.verified=false; view.run(data);
+  assert.equal(tile.textContent,'Unavailable'); assert.equal(source.hidden,true);
+  data.connection.verified=true; delete data.profile.features.victron_temperature_default_c; view.run(data);
+  assert.equal(tile.textContent,'Unavailable');
+});
+
+test('Pack average uses certified measured channels and expires retained TEMP arrays', () => {
+  for (const stride of [24,16]) {
+    const view=dashboard(), data=snapshot(), now=Date.now(), advance=clock(view,now);
+    const stamp=offset=>new Date(now+offset).toISOString();
+    data.connection.verified=true;
+    data.profile={name:'V2',features:{temperature_source:'b_nodes',protection:'v2'}};
+    data.telemetry.TCLN=0; data.telemetry.TLCK=false;
+    data.telemetry.TEMP=Array(16*stride).fill(100);
+    for (let i=0;i<data.telemetry.TEMP.length;i++) if(i%stride<16) data.telemetry.TEMP[i]=null;
+    data.telemetry.TEMP[0]=-4; data.telemetry.TEMP[1]=0; data.telemetry.TEMP[15*stride+15]=10;
+    Object.assign(data.updated_at,{ICLK:stamp(-3),TCLN:stamp(-2),TLCK:stamp(-1),TEMP:stamp(0)});
+    view.run(data);
+    const tile=view.elements.get('packTemperature');
+    assert.equal(tile.textContent,'2.0 °C'); assert.equal(view.elements.get('packTemperatureSource').hidden,true);
+    advance(2000);
+    Object.assign(data.updated_at,{ICLK:stamp(1997),TCLN:stamp(1998),TLCK:stamp(1999)});
+    view.run(data); assert.equal(tile.textContent,'2.0 °C');
+    advance(2000); Object.assign(data.updated_at,{ICLK:stamp(3997),TLCK:stamp(3999),TEMP:stamp(4000)});
+    view.run(data); assert.equal(tile.textContent,'Unavailable'); // New TEMP but firmware withheld its summary.
+    data.updated_at.TCLN=stamp(3998); view.run(data); assert.equal(tile.textContent,'2.0 °C');
+    advance(3100); view.run(data,'refreshAgeChips()'); assert.equal(tile.textContent,'Unavailable');
+    advance(12000);
+    Object.assign(data.updated_at,{ICLK:stamp(19097),TCLN:stamp(19098),TLCK:stamp(19099)});
+    view.run(data); assert.equal(tile.textContent,'Unavailable');
+    data.updated_at.TEMP=stamp(19100); view.run(data); assert.equal(tile.textContent,'2.0 °C');
+    data.connection.connected=false; view.run(data); assert.equal(tile.textContent,'Unavailable');
+    data.connection.connected=true; data.profile.features.protection=null; view.run(data);
+    assert.equal(tile.textContent,'Unavailable'); // Older unconditional placeholder summaries cannot certify an array.
+  }
+});
