@@ -177,7 +177,7 @@ The browser allows three seconds between current value/flag receipts. Explicit i
 
 A 35-second live V1 capture contained 19 distinct shunt receipt times. Of 18 intervals, 14 exceeded two seconds. The median was 2.064 s and the maximum was 2.085 s. The selected shunt freshness flags stayed healthy throughout.
 
-The Pack **Average temperature** tile averages the measured heatmap channels (0–15 per node), including valid zero readings. On V2 protection firmware the controller must publish its all-channel thermal summary in the same cycle as the temperature array. The reading expires after 15 seconds or when thermal summaries stop. Profiles without that validity signal show **Unavailable**. External-temperature controllers show their advertised value with a **Configured** label.
+The Pack **Average temperature** tile averages the measured heatmap channels (0–15 per node), including valid zero readings. On V2 protection firmware the controller must publish its all-channel thermal summary in the same cycle as the temperature array. The reading expires after 15 seconds or when thermal summaries stop. Profiles without that validity signal show **Unavailable**. For external-temperature controllers the tile shows the configured temperature advertised by the controller.
 
 **Temperature** displays the heatmap on profiles reporting measured temperatures. The external-temperature V1 profile displays the configured Victron temperature from its advertised capability.
 

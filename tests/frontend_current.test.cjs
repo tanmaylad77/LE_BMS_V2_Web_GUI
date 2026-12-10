@@ -2008,15 +2008,15 @@ test('Dashboard SoC pulse follows verified pack direction and trust while fill f
   assert.equal(bar.dataset.flow,'unavailable'); assert.ok(!('data-trusted' in bar.attributes));
 });
 
-test('Pack temperature labels only the verified external profile default as configured', () => {
+test('Pack temperature uses the verified external profile default', () => {
   const view=dashboard(), data=v1Snapshot();
   data.profile.features.victron_temperature_default_c=10;
   data.telemetry.TEMP=Array(384).fill(42);
   view.run(data);
-  const tile=view.elements.get('packTemperature'), source=view.elements.get('packTemperatureSource');
-  assert.equal(tile.textContent,'10 °C'); assert.equal(source.hidden,false);
+  const tile=view.elements.get('packTemperature');
+  assert.equal(tile.textContent,'10 °C');
   data.connection.verified=false; view.run(data);
-  assert.equal(tile.textContent,'Unavailable'); assert.equal(source.hidden,true);
+  assert.equal(tile.textContent,'Unavailable');
   data.connection.verified=true; delete data.profile.features.victron_temperature_default_c; view.run(data);
   assert.equal(tile.textContent,'Unavailable');
 });
@@ -2034,7 +2034,7 @@ test('Pack average uses certified measured channels and expires retained TEMP ar
     Object.assign(data.updated_at,{ICLK:stamp(-3),TCLN:stamp(-2),TLCK:stamp(-1),TEMP:stamp(0)});
     view.run(data);
     const tile=view.elements.get('packTemperature');
-    assert.equal(tile.textContent,'2.0 °C'); assert.equal(view.elements.get('packTemperatureSource').hidden,true);
+    assert.equal(tile.textContent,'2.0 °C');
     advance(2000);
     Object.assign(data.updated_at,{ICLK:stamp(1997),TCLN:stamp(1998),TLCK:stamp(1999)});
     view.run(data); assert.equal(tile.textContent,'2.0 °C');

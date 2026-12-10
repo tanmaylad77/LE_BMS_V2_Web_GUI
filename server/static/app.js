@@ -379,7 +379,6 @@ function clearAccount(message = "") {
   state.latest = null;
   state.snapshotClock = null;
   state.packTemperatureSample = null;
-  $("packTemperatureSource").hidden = true;
   $("STAT").textContent = "Unavailable";
   $("STAT").dataset.state = "unavailable";
   $("socRing").dataset.flow = "unavailable";
@@ -634,7 +633,6 @@ function renderPackTemperature(snapshot, features) {
   const verified = connection?.connected === true && connection.verified === true && !connection.disconnecting &&
     snapshot.command_control?.verified !== false;
   const configured = verified && features.temperature_source === "external" && Number.isFinite(features.victron_temperature_default_c);
-  $("packTemperatureSource").hidden = !configured;
   let text = "Unavailable";
   if (verified && features.temperature_source === "b_nodes" && features.protection === "v2") {
     const average = measuredPackTemperature(snapshot);
