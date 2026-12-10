@@ -384,3 +384,34 @@ active, and geometry, protection revision 9, direction and 200/250 A operating
 limits were unchanged. SoC remained trusted, cells and the selected shunt stayed
 fresh, and the serial history remained bounded to 100 records. No firmware
 change or backend restart was required. Raw evidence remains privately on the Mac.
+
+### Dashboard average temperature — 10 December 2026
+
+Revision `001764d` replaces the Pack's Remaining Ah tile with **Average
+temperature** in °C. The verified external-temperature profile displays its
+advertised 10°C setting with a small **Configured** label. This is a configured
+value, not a sensor measurement, so it does not expire with measurement traffic.
+Disconnecting or losing verification makes the tile unavailable.
+
+For supported V2 protection firmware, the average includes finite, in-range
+heatmap channels 0–15 per node, including legitimate zero readings. Reserved
+slots are excluded. A temperature array must accompany the controller's
+conditional all-channel thermal summary before it is accepted. Fresh TEMP alone
+cannot validate retained readings. The average expires when thermal summaries
+stop or the array exceeds fifteen seconds. Profiles without that validity
+evidence show Unavailable. RCAP and its serial/integration contract are unchanged.
+
+All 115 frontend tests and 298 host tests passed, with nine Windows-specific
+host skips. Native Windows Edge displayed 10°C in light and dark modes at desktop
+width and checked 1440/768/320 px layouts without overflow or script errors.
+Disconnected and unverified browser fixtures displayed Unavailable. A V2 browser
+fixture averaged −4, 0 and 10°C to 2.0°C while excluding reserved channels, then
+became unavailable when its thermal summary expired. This was simulated evidence,
+not a physical V2 temperature test. The initial fixture used receipt timestamps
+later than its observation timestamp and was correctly rejected; aligning those
+timestamps with the backend contract made the intended averaging check pass.
+
+All fifteen read-only live checks passed after deployment. The static update
+retained the backend process and serial session, unchanged BMS settings, trusted
+SoC, fresh cells/shunt and enabled 200/250 A limits. No controller settings or
+firmware were written. Notes and raw evidence remain privately on the Mac.
