@@ -67,3 +67,13 @@ The authenticated production broker read and saved the following settings on V1 
 The broker rejected invalid current and voltage values, noncanonical payloads, a wrong-profile proposal and a stale revision-0 save. After restoration, the provisional SoC estimate resumed at 80.03%. Operation was explicitly enabled after a fresh zero-limit CAN batch.
 
 Across 55 samples in 60 seconds, the reported charge and discharge limits held at 200 A and 250 A. All 16 cell readings and the selected shunt stayed fresh. Pack telemetry showed 53.33 V and +0.35 A, the CAN error count stayed at zero, and the authenticated WebSocket agreed with the API. Browser visual inspection, physical V2 thermal tests, voltage trips, load changes and a whole-pack power cycle remain unverified in this run.
+
+## Roll back graph editing
+
+To remove the draggable and keyboard controls from the release, revert commit
+`94f7cfc` with `git revert 94f7cfc` and deploy the resulting dashboard assets.
+The preceding checkpoint, `26023fe`, includes automatic geometry polling, stale
+readback colors, MASTER ENABLE, the hard cutoff lines and the fixed cell voltage
+axis. Those features and the normal input-based Settings editor remain available.
+The reverse patch was checked against the deployed graph-editing revision. The
+live installation continues to use the draggable controls.

@@ -166,3 +166,30 @@ The same backend and serial connection retained revision 7, the 180 A charge
 taper and enabled 200 A charge / 250 A discharge limits. All 16 cells and
 the selected shunt stayed fresh, CAN error counts held steady, and writes
 remained available. Validation issued no controller settings writes.
+
+## 10 December 2026 — Automatic geometry reads and draggable limit curves
+
+At `26023fe`, all 14 deployment checks passed over 65 snapshots in 77.27 seconds.
+The shared backend poll refreshed geometry 27 times. The longest interval was
+3.18 seconds, and a 315 Ah draft survived refreshes beside the 314 Ah readback.
+A simulated stale receipt rendered amber. Windows Edge displayed **MASTER ENABLE**
+with status **ENABLED** and one **Disable Operation** button. The preview marked
+the firmware cutoffs at 3.000 and 3.550 V, and the dashboard cell chart displayed
+0.1 V ticks from 2.9 to 3.7 V. The planned backend restart preserved the controller
+boot identity, trusted SoC and operating permission.
+
+The separate UI commit `94f7cfc` passed 280 macOS host tests with nine Windows-only
+skips and all 101 frontend tests. In native Edge, a mouse drag changed the charge
+taper draft from 130 A at 3.400 V to 120 A at 3.410 V. The readback stayed at
+130 A. Read preserved the draft, Review kept Set disabled while operation was
+enabled, and Discard restored the readings. Typing 125 A moved the handle, and
+arrow keys adjusted the draft to 124 A at 3.401 V. At 320 px a touch drag changed
+the discharge taper draft from 200 A at 3.150 V to 190 A at 3.160 V. Desktop
+and mobile renders showed all four handles without overflow or script errors.
+
+The static update passed all 12 read-only checks across 25 snapshots in
+22.45 seconds. The same backend and serial session retained protection revision
+9, the 130 A charge taper and enabled 200 A charge / 250 A discharge limits.
+All 16 cells and the selected shunt stayed fresh. CAN error counts held steady,
+and anonymous state access returned 401. The tests issued no settings writes
+or operating-permission changes.
