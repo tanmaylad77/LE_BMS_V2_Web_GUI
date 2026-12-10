@@ -467,3 +467,35 @@ CAN diagnostics were read successfully through the authenticated broker.
 Private evidence stays on the Mac under
 `~/.local/state/le-bms-remote/beelink/endpoint-extrema-20261210/`. Physical receiver
 inspection and endpoint enforcement remain distinct from browser validation.
+
+## Automatic CAN recovery controls — 10 December 2026
+
+GUI `a7ba642c47eaa754cea7a62b1db6c69c2b89e02c` is deployed with Central
+`6cf62a8fd13ee0505cb69640c7f605d7c1476781`. Negotiated `can2_auto_recover`
+uses coherent fresh permission and source readback to show **RECOVERING**.
+Setting writes and open protection reviews are blocked while recovery is pending
+or unknown. **Disable Operation** cancels recovery even during write quarantine
+or another pending settings action. Applied Disable invalidates old permission,
+source and limit observations until fresh readback confirms cancellation. The
+browser never automatically sends Enable; firmware owns recovery.
+
+All 322 host tests and 124 frontend tests passed, with nine Windows-only host
+tests skipped on macOS. Thirteen native Windows browser checks passed: live
+values, displayed controller binding, pending recovery, zero limits, a valid
+unsent protection draft, blocked geometry/direction/SoC writes, cancellation
+during quarantine or another request, manual disable, unknown recovery, older
+firmware, and 1440/320 px layouts without overflow or script errors. A first
+legacy fixture used the wrong feature-property name; correcting the fixture to
+`can2_auto_recover` established the intended older-firmware test. No product
+change was needed. Browser fixtures submitted no hardware writes.
+
+Nineteen final live integration checks passed with matching deployed assets,
+unchanged settings, fresh cells/current, trusted SoC, zero CAN errors and enabled
+bounded limits. A live manual-disable observation remained off beyond ten
+seconds before deliberate re-enable. Actual CAN fault/reconnect testing remains
+a physical follow-up, separate from host fault injection and browser fixtures.
+
+Raw evidence remains privately on the Mac under
+`~/.local/state/le-bms-remote/beelink/can-recovery-20261210/`. The normal dashboard
+startup task remains enabled. Existing app windows need refreshing or reopening
+to load the new controls.
