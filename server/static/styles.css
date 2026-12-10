@@ -379,6 +379,30 @@ body.light .brand img { filter: brightness(0); }
 body.light .pack-status[data-state="charging"] { background: #17663b; color: white; }
 body.light .pack-status[data-state="discharging"] { background: #205a9e; color: white; }
 
+/* A small inward/outward arrow leaves the status text stationary. */
+.pack-status:is([data-state="charging"], [data-state="discharging"])::after {
+  content: "";
+  width: .32em;
+  height: .32em;
+  margin-inline-start: .5em;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.pack-status[data-state="discharging"]::after { transform: rotate(225deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .pack-status[data-state="charging"]::after,
+  .pack-status[data-state="discharging"]::after {
+    animation: pack-direction 1.8s ease-in-out infinite;
+  }
+  .pack-status[data-state="discharging"]::after { animation-direction: reverse; }
+  @keyframes pack-direction {
+    0%, 15% { translate: 0 -.13em; opacity: .55; }
+    65% { translate: 0 .13em; opacity: 1; }
+    90%, 100% { translate: 0 .13em; opacity: 0; }
+  }
+}
+
 .cell-summary {
   grid-area: cells;
 }
