@@ -39,7 +39,7 @@ def normalize_command(text: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> Serial
 
     if command.startswith("GET+") and command[4:] in LEGACY_KEYS + LEGACY_TEMP_KEYS:
         return SerialCommand(command)
-    if command in {"GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG", "GET+PRMS"}:
+    if command in {"GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG", "GET+C2FL", "GET+PRMS"}:
         return SerialCommand(command)
     if re.fullmatch(r"SET\+(?:SDIR|OPER)=[01]", command):
         return SerialCommand(command)

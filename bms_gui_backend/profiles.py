@@ -25,6 +25,7 @@ class FirmwareProfile:
     operate_readiness: bool = False
     operate_hold_reason: bool = False
     can2_diagnostics_supported: bool = False
+    can2_last_failure: bool = False
     direction_supported: bool = False
     pack_config_supported: bool = False
     source_status_supported: bool = False
@@ -67,6 +68,8 @@ class FirmwareProfile:
             return bool(self.protection_profile and (command == "GET+PRMS" or command.startswith("SET+PRMS=" + self.protection_profile + ":")))
         if key == "OPER":
             return self.operation_supported and command in {"GET+OPER", "SET+OPER=0", "SET+OPER=1"}
+        if key == "C2FL":
+            return self.can2_last_failure and command == "GET+C2FL"
         if key == "C2DG":
             return self.can2_diagnostics_supported and command == "GET+C2DG"
         if key == "SDIR":
@@ -189,6 +192,7 @@ def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
             operate_readiness={"txn_oper","operate_readiness"}.issubset(caps),
             operate_hold_reason={"txn_oper", "operate_hold_reason"}.issubset(caps),
             can2_diagnostics_supported="can2_diag" in caps,
+            can2_last_failure="can2_last_failure" in caps,
             legacy_counting={"legacy_counting", "txn_psoc"}.issubset(caps),
             victron_temperature_default_c=10 if "victron_temp_default_10c" in caps else None,
             experimental="experimental" in caps,

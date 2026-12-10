@@ -241,7 +241,7 @@ Controllers advertising `operate_hold_reason` include `ohold` in their source re
 
 Disable remains available with stale readings, a failed batch or a pre-existing write pause, subject to the same operator, verified connection and negotiated transaction checks. A successful disable preserves an existing pause. A timeout pauses writes without retry. Operation permission is volatile. Only a matching boot, transaction ID, key, value and RAM acknowledgement confirms the write. Use the subsequent permission and limit readings for the current state.
 
-In Debug, **CAN transmit** summarizes the local controller’s last batch. **CAN diagnostics** exposes its initialization, zero-limit batch eligibility, registers and error count. Verify received limits and charger/inverter response on the Cerbo during physical handover.
+In Debug, **CAN transmit** summarizes the local controller’s last batch. **CAN diagnostics** exposes its initialization, zero-limit batch eligibility, registers and error count. On firmware advertising `can2_last_failure`, enter `GET+C2FL` in **Debug → Serial command**. The reply in the serial log records the last failed transmit frame ID, controller uptime in milliseconds, and register/driver values at failure. `seen=0` means no recorded failure this boot. The service reads this record on request only. Verify received limits and charger/inverter response on the Cerbo during physical handover.
 
 ### Validation on 9 December 2026
 

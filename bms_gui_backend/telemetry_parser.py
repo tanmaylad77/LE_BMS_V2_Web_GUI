@@ -205,9 +205,12 @@ def parse_telemetry_line(line: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> Par
             parsed_value = parse_snapshot(value)
         except ValueError:
             return ParsedLine(raw=raw, level="warning", key=key)
-    elif key == "C2DG":
-        limits = {"init": 1, "batch": 1, "zero": 1, "mode": 255, "eflg": 255, "tec": 255,
-                  "rec": 255, "txctrl": 255, "intf": 255, "driver": 255, "errors": 0xffffffff}
+    elif key in {"C2DG", "C2FL"}:
+        limits = dict.fromkeys(("mode", "eflg", "tec", "rec", "txctrl", "intf", "driver"), 255)
+        if key == "C2FL":
+            limits.update(seen=1, ms=0xffffffff, id=0x7ff)
+        else:
+            limits.update(init=1, batch=1, zero=1, errors=0xffffffff)
         parsed_value = {}
         for part in value.split(","):
             name, _, token = part.partition("=")
@@ -216,6 +219,10 @@ def parse_telemetry_line(line: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> Par
                 return ParsedLine(raw=raw, level="warning", key=key)
             parsed_value[name] = int(token)
         if parsed_value.keys() != limits.keys():
+            return ParsedLine(raw=raw, level="warning", key=key)
+        if key == "C2FL" and not parsed_value["seen"] and (
+                parsed_value["ms"] or parsed_value["id"] or
+                any(parsed_value[name] != 255 for name in limits if name not in {"seen", "ms", "id"})):
             return ParsedLine(raw=raw, level="warning", key=key)
     elif key in {"SDIR", "OPER"}:
         if value not in {"0", "1"}:

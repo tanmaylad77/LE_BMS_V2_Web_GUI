@@ -96,8 +96,8 @@ class BmsState:
                                      or parsed.value["profile"] != self.profile.protection_profile):
             self.forget("PRMS")
             return False
-        if parsed.key in {"OPER", "C2DG"}:
-            if parsed.key not in self.profile.operation_reads:
+        if parsed.key in {"OPER", "C2DG", "C2FL"}:
+            if not self.profile.supports_command("GET+" + parsed.key):
                 return False
             if parsed.level != "ok":
                 self.forget(parsed.key)
@@ -213,7 +213,7 @@ class BmsState:
                 "baudrate": self.profile.baudrate,
                 "cell_count": self.profile.cell_count,
                 "features": self.profile.features(),
-                "commands": [command for command in (*self.profile.allowed_commands, "GET+RTCT", "GET+RTCS", "GET+SOUR", "GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG", "GET+PRMS") if self.profile.supports_command(command)],
+                "commands": [command for command in (*self.profile.allowed_commands, "GET+RTCT", "GET+RTCS", "GET+SOUR", "GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG", "GET+C2FL", "GET+PRMS") if self.profile.supports_command(command)],
             },
             "connection": self.connection.__dict__,
             "telemetry": self.telemetry,

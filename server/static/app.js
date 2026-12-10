@@ -158,7 +158,7 @@ async function api(path, options = {}, onOperation) {
 const readNames = {
   CAPA: "capacity", PSOC: "SoC", RCAP: "remaining capacity", PRMS: "protection limits",
   OPER: "operating permission", PCFG: "cell configuration", SDIR: "shunt direction",
-  SOUR: "source status", C2DG: "CAN diagnostics", CDBG: "shunt diagnostics",
+  SOUR: "source status", C2DG: "CAN diagnostics", C2FL: "last CAN2 transmit failure", CDBG: "shunt diagnostics",
   RTCT: "controller time", RTCS: "clock status", BCAP: "capture status",
   BORD: "cell order", BDBG: "node diagnostics",
 };

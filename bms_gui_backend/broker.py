@@ -39,7 +39,7 @@ def valid_observation(line, key, *, max_pack_ah=LEGACY_PACK_AH):
         return type(parsed.value) is int and -32768 <= parsed.value <= 32767
     if key in {'SDIR', 'OPER'}:
         return type(parsed.value) is int and parsed.value in (0, 1)
-    if key in {'PCFG', 'SOUR', 'C2DG', 'PRMS'}:
+    if key in {'PCFG', 'SOUR', 'C2DG', 'C2FL', 'PRMS'}:
         return isinstance(parsed.value, dict)
     if key in {'RTCT', 'RTCS'}:
         return True  # Parser validates complete shape and range.

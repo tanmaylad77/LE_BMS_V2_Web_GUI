@@ -247,3 +247,41 @@ def test_master_hold_is_independent_of_present_readiness_and_directional_limits(
     assert state.operation_status()['permission'] == 1
     state.profile = negotiated_profile(model, caps - {'operate_hold_reason'})
     assert state.apply(parse_telemetry_line(base.replace('commissioned=0','commissioned=1')))
+
+
+def test_last_can_failure_is_a_negotiated_manual_read(tmp_path):
+    async def run():
+        hub = operating(verified_hub(tmp_path))
+        broker = hub.broker
+        cmd = 'GET+C2FL'
+        with pytest.raises(RuntimeError, match='unavailable'):
+            broker.submit(cmd, 'operator', 'operator-session')
+        with pytest.raises(CommandError):
+            normalize_command('SET+C2FL=0')
+        state = hub.state
+        state.profile = negotiated_profile(state.profile.name, CAPS | {'can2_last_failure'})
+        assert cmd in state.snapshot()['profile']['commands']
+        assert 'C2FL' not in state.profile.poll_keys + state.profile.reconcile_keys
+        line = 'OK+C2FL=seen=1,ms=4294967295,id=849,mode=0,eflg=64,tec=0,rec=0,txctrl=32,intf=0,driver=255'
+        empty = 'OK+C2FL=seen=0,ms=0,id=0,mode=255,eflg=255,tec=255,rec=255,txctrl=255,intf=255,driver=255'
+        assert parse_telemetry_line(empty).value['seen'] == 0
+        async def read(wire):
+            assert wire == b'GET+C2FL\r\n'
+            await hub.handle_line(line.replace('C2FL', 'C2DG'))
+            assert not broker.waiter.done()
+            for invalid in (line.replace('seen=1','seen=2'), line.replace('id=849','id=2048'), empty.replace('tec=255','tec=0'),
+                            empty.replace('ms=0','ms=1'), empty.replace('id=0','id=1'),
+                            line.replace('driver=255','driver=256'), line+',ms=1', line.split(',driver')[0]):
+                await hub.handle_line(invalid)
+                assert not broker.waiter.done() and 'C2FL' not in state.telemetry
+            await hub.handle_line(line)
+        hub.transport.write.side_effect = read
+        broker.start()
+        result = broker.submit(cmd, 'operator', 'operator-session')
+        await broker.queue.join()
+        assert broker.operations[result['id']]['reply'] == line
+        assert broker.operations[result['id']]['status'] == 'confirmed'
+        assert state.telemetry['C2FL']['eflg'] == 64 and state.telemetry['C2FL']['ms'] == 0xffffffff
+        assert not broker.blocked
+        await broker.stop()
+    asyncio.run(run())
