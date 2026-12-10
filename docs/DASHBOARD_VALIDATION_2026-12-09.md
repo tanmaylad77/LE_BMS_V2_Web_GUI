@@ -222,3 +222,10 @@ After verifying application and NVS backups, the deployment flashed Central
 controller retained 16S6P at 1,884 Ah and protection revision 9 with a 130 A
 charge taper. SoC was restored to 80.09% and operating limits to 200 A charge
 and 250 A discharge. The 65-second observation recorded no CAN transmit errors.
+
+### Numeric typography rollback
+
+Dashboard readings, Settings inputs and chart labels again use the shared
+Bahnschrift font stack. The Debug serial log uses its original Consolas-first
+monospace stack. All 105 frontend tests passed, including cutoff readbacks, master
+status, capacity negotiation, curve editing and log rollover.
