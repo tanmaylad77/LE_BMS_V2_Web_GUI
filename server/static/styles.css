@@ -258,6 +258,9 @@ body.light .brand img { filter: brightness(0); }
 
 }
 
+.badge.connected { color: var(--good); border-color: currentColor; }
+.badge.offline { color: var(--bad); border-color: currentColor; }
+
 .badge.good,
 .pill.good {
   color: #fff;
@@ -885,6 +888,7 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 #page-settings input, #page-settings select { min-width: 0; width: 100%; }
 #page-settings fieldset { margin: 0; min-width: 0; padding: 12px; border: 1px solid var(--line); display: grid; gap: 10px; align-content: start; }
 #page-settings legend { padding: 0 4px; font-weight: 600; }
+#page-settings .protection-fields legend { font-size: 1.16rem; font-weight: 700; }
 .protection-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 12px; }
 #protectionForm input[type="number"] { min-height: 46px; padding: 6px 10px; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
 #protectionForm input[data-unsent] { border-color: var(--bad); color: var(--bad); }
@@ -902,6 +906,12 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
   overflow-wrap: anywhere;
   margin-top: -6px;
 }
+.device-limit[data-match] {
+  color: var(--text);
+  border-color: var(--good);
+  background: color-mix(in srgb, var(--good) 20%, var(--panel));
+}
+.geometry-form .device-limit { margin-top: 0; }
 .device-limit[data-unsent] { color: var(--bad); border-color: var(--bad); }
 #protectionForm, #protectionReview[open] { display: grid; gap: 16px; }
 #protectionReview {
@@ -941,9 +951,10 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 .dashboard-charts .panel { align-content: start; }
 #currentChart, #limitChart { width: 100%; min-width: 0; display: block; }
 #currentChart { height: 260px; }
-#limitChart { height: 172px; }
+#limitChart { height: 100%; min-height: 220px; }
 #currentStreamLabel { display: flex; align-items: center; gap: 10px; font-size: .85rem; }
-.limit-preview { margin: 0; border: 1px solid var(--line); padding: 12px; min-width: 0; }
+.limit-preview { display: grid; align-self: stretch; grid-template-rows: auto minmax(220px, 1fr) auto auto; margin: 0; border: 1px solid var(--line); padding: 12px; min-width: 0; }
+.limit-preview:has(#limitChart[hidden]) { grid-template-rows: none; align-content: start; }
 .limit-preview figcaption { font-weight: 600; }
 .limit-preview p { font-size: .85rem; margin: 4px 0; }
 #limitChart text, #currentChart text { fill: var(--text); font-family: inherit; }
@@ -973,7 +984,7 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 }
 
 #page-settings #operationSettings { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding-block: 12px; }
-#operationSettings .split-buttons { grid-column: 2; grid-row: 1 / span 2; }
+#operationSettings .split-buttons { grid-column: 2; grid-row: 1 / span 3; }
 #page-settings .current-controls .command-form { margin: 0; }
 #page-settings .settings-columns input, #page-settings .settings-columns select, #page-settings .current-controls button { min-height: 36px; }
 @media (min-width: 881px) {

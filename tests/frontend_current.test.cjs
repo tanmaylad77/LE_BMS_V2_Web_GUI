@@ -23,7 +23,7 @@ function dashboard() {
   });
   const charts = [];
   const context = vm.createContext({
-    localStorage: { getItem: () => null },
+    performance, localStorage: { getItem: () => null },
     setTimeout: () => 1, clearTimeout: () => {},
     document: {
       getElementById(id) {
@@ -199,11 +199,11 @@ test('disconnect remains usable under quarantine and shows backend progress trut
   view.context.mockRequest=async () => closing;
   vm.runInContext('api=(route, options)=>mockRequest(route,options)',view.context);
   await vm.runInContext('changeSerialConnection("disconnect")',view.context);
-  assert.match(view.elements.get('connectionBadge').textContent,/Disconnecting/);
+  assert.match(view.elements.get('connectionBadge').textContent,/Not Connected/);
   assert.equal(vm.runInContext('state.connectionBusy',view.context),false);
   assert.equal(view.elements.get('disconnect').disabled,false);
   view.run({...data, connection:{connected:false, disconnecting:false}});
-  assert.equal(view.elements.get('connectionBadge').textContent,'Disconnected');
+  assert.equal(view.elements.get('connectionBadge').textContent,'Not Connected');
   assert.equal(vm.runInContext('state.bnode.disconnecting',view.context),false);
 });
 
@@ -225,7 +225,7 @@ test('disconnect errors reset local flags and survive subsequent telemetry rende
   assert.match(view.elements.get('portStatus').textContent,/Disconnect failed: simulated network failure/);
   view.run(data);
   assert.match(view.elements.get('portStatus').textContent,/Disconnect failed/);
-  assert.match(view.elements.get('connectionBadge').textContent,/Port open/);
+  assert.match(view.elements.get('connectionBadge').textContent,/Not Connected/);
 });
 
 test('delayed Disconnect HTTP acknowledgement cannot undo final WebSocket state', async () => {
@@ -247,11 +247,11 @@ test('delayed Disconnect HTTP acknowledgement cannot undo final WebSocket state'
   const request=vm.runInContext('changeSerialConnection("disconnect")',view.context);
   view.context.final=final;
   vm.runInContext('receiveSnapshot(final)',view.context);
-  assert.equal(view.elements.get('connectionBadge').textContent,'Disconnected');
+  assert.equal(view.elements.get('connectionBadge').textContent,'Not Connected');
   respond({ok:true, json:async()=>intermediate});
   await request;
   assert.deepEqual(calls,['/api/disconnect','/api/state']);
-  assert.equal(view.elements.get('connectionBadge').textContent,'Disconnected');
+  assert.equal(view.elements.get('connectionBadge').textContent,'Not Connected');
   assert.equal(view.elements.get('connect').disabled,false);
   assert.equal(vm.runInContext('state.bnode.disconnecting',view.context),false);
 });
@@ -269,7 +269,7 @@ test('older HTTP state refresh cannot replace a newer WebSocket connection snaps
   respond({ok:true, json:async()=>({...data, connection:{connected:true, disconnecting:true}})});
   view.context.late=await request;
   vm.runInContext('render(late)',view.context);
-  assert.equal(view.elements.get('connectionBadge').textContent,'Disconnected');
+  assert.equal(view.elements.get('connectionBadge').textContent,'Not Connected');
   assert.equal(vm.runInContext('state.latest.connection.disconnecting',view.context),false);
 });
 
@@ -476,6 +476,7 @@ test('recovery requests coalesce and errors persist across telemetry updates', a
 
 function clock(view, at) {
   let now = at;
+  view.context.performance = {now: () => now - at};
   view.context.Date = class extends Date {
     constructor(...args) { super(...(args.length ? args : [now])); }
     static now() { return now; }
@@ -580,7 +581,7 @@ test('unverified Central is read-only while Disconnect remains available', () =>
   assert.equal(view.elements.get('setRtc').disabled,true);
   assert.equal(view.elements.get('readRtc').disabled,true);
   assert.equal(view.elements.get('disconnect').disabled,false);
-  assert.match(view.elements.get('connectionBadge').textContent,/Unverified/);
+  assert.match(view.elements.get('connectionBadge').textContent,/Not Connected/);
   assert.match(view.elements.get('writeStatus').textContent,/Read-only access/);
 });
 
@@ -604,15 +605,15 @@ test('Info fallback uses verified identity and stays truthful when offline or un
   data.connection.controller_uid='001122aabbcc';
   data.command_control={server_polling:true,verified:true,capabilities:[]};
   view.run(data);
-  assert.match(view.elements.get('connectionBadge').textContent,/Verified/);
+  assert.match(view.elements.get('connectionBadge').textContent,/^Connected/);
   assert.equal(view.elements.get('firmwareVersion').textContent,'central_v2_20261011');
   assert.doesNotMatch(view.elements.get('captureCapability').textContent,/RTC|protocol|transaction/i);
   data.telemetry.INFO='Controller boot information';view.run(data);
-  assert.match(view.elements.get('connectionBadge').textContent,/Verified/);
+  assert.match(view.elements.get('connectionBadge').textContent,/^Connected/);
   data.connection.verified=false;view.run(data);
-  assert.match(view.elements.get('connectionBadge').textContent,/Unverified/);
+  assert.match(view.elements.get('connectionBadge').textContent,/Not Connected/);
   data.connection.connected=false;view.run(data);
-  assert.match(view.elements.get('connectionBadge').textContent,/Disconnected/);
+  assert.match(view.elements.get('connectionBadge').textContent,/Not Connected/);
 });
 
 function v1Snapshot() {
@@ -962,7 +963,7 @@ test('dashboard display tolerates a 2.x second report interval while flags immed
   Object.assign(data.telemetry, {IPCK:-1.23, WPCK:-65, VPCK:53.33, ICLK:false});
   for (const key of ['IPCK','WPCK','VPCK','ISHN','CFRESH','VFRESH','VCEL','ICLK']) data.updated_at[key] = new Date(at).toISOString();
   data.derived.cells = Array.from({length:16}, () => ({stale:false}));
-  data.derived.integration = {connected_verified:true, current:{quality:'unavailable',value_a:null}};
+  data.derived.integration = {connected_verified:true, observed_at:new Date(at).toISOString(), current:{quality:'unavailable',value_a:null}};
   view.run(data);
   advance(2085); view.run(data,'refreshAgeChips()');
   assert.equal(view.elements.get('IPCK').textContent,'-1.23 A');
@@ -1051,7 +1052,7 @@ test('chart viewports follow available width without scaling label size on resiz
     const discharge = limit.children.find(el => el.tag === 'text' && el.textContent === 'Discharge');
     assert.ok(Number(discharge.attributes.x) + 64 <= width);
     assert.equal(current.attributes.viewBox, `0 0 ${width} 260`);
-    assert.equal(limit.attributes.viewBox, `0 0 ${width} 172`);
+    assert.equal(limit.attributes.viewBox, `0 0 ${width} 220`);
     for (const svg of [current,limit]) {
       const labels = svg.children.filter(el => el.tag === 'text');
       assert.ok(labels.length > 4);
@@ -1153,7 +1154,7 @@ test('Read preserves the desired value and Review works while enabled without se
   for (const action of ['read','review']) {
     await vm.runInContext('protectionAction("'+action+'")', view.context);
     assert.equal(view.elements.get('limitCNAM').value, '190');
-    assert.match(view.elements.get('deviceCNAM').textContent,/Unsent · Device: 200 A/);
+    assert.match(view.elements.get('deviceCNAM').textContent,/Unsent · Currently: 200 A/);
     assert.ok('data-unsent' in view.elements.get('limitCNAM').attributes);
   }
   assert.ok(!view.elements.get('protectionReview').hidden);
@@ -1227,8 +1228,8 @@ test('Set keeps verified operation history distinct from subsequent device obser
     else assert.doesNotMatch(summary,/confirmed · revision/);
     assert.equal(view.elements.get('protectionReview').hidden,true);
     const field=view.elements.get('deviceCNAM').textContent;
-    if (result==='match') assert.equal(field,'Device: 190 A');
-    if (result==='newer') assert.match(field,/Review current value · Device: 185 A/);
+    if (result==='match') assert.equal(field,'Currently: 190 A');
+    if (result==='newer') assert.match(field,/Review current value · Currently: 185 A/);
     if (result==='refresh failure') assert.match(view.elements.get('protectionReceipt').textContent,/Awaiting/);
     if (result==='unknown' || result==='unverified') assert.match(field,/Unverified edit/);
   }
@@ -1304,4 +1305,168 @@ test('closing the review or pressing Escape preserves the draft and invalidates 
     assert.ok(view.elements.get('saveProtection').disabled);
   }
   assert.deepEqual(calls,['GET+PRMS','GET+PRMS']);
+});
+
+test('server-clock receipts survive browser skew and expire without new observations', () => {
+  const view = dashboard(), data = settingsSnapshot();
+  const at = Date.now();
+  data.profile.features.operation = true;
+  for (const key of ['SOUR','CCLA','DCLA','PRMS','ISHN','CFRESH','ICLK','IPCK']) data.updated_at[key] = new Date(at).toISOString();
+  Object.assign(data.telemetry, {CCLA:200,DCLA:250,ICLK:false,IPCK:-1.23});
+  data.telemetry.SOUR.commissioned = true;
+  data.derived.integration = {observed_at:new Date(at).toISOString(),connected_verified:true,
+    soc:{value_percent:80, trusted:true, quality:'runtime_estimate', valid_until:new Date(at+6000).toISOString()}};
+  data.derived.operation = {permission:1,valid_until:new Date(at+6000).toISOString()};
+  const advance = clock(view, at - 70000);
+  view.run(data, 'receiveSnapshot(snapshot)');
+  assert.equal(view.elements.get('CCLA').textContent, '200 A');
+  assert.equal(view.elements.get('PSOC_RING').textContent, '80.00 %');
+  assert.equal(view.elements.get('sourceStatus').hidden, true);
+  assert.equal(view.elements.get('operationPermission').textContent, 'Enabled');
+  assert.equal(view.elements.get('IPCK').textContent, '-1.23 A');
+  view.context.Date.now = () => at + 7200000;
+  advance(3100); view.run(data,'refreshAgeChips()');
+  assert.equal(view.elements.get('IPCK').textContent,'Unavailable');
+  assert.equal(view.elements.get('CCLA').textContent,'200 A');
+  advance(3000); view.run(data,'render(snapshot); refreshAgeChips()');
+  assert.equal(view.elements.get('CCLA').textContent,'Unavailable');
+  assert.equal(view.elements.get('sourceStatus').textContent,'Controller status unavailable');
+  assert.equal(view.elements.get('PSOC_RING').textContent,'--');
+  assert.equal(view.elements.get('operationPermission').textContent,'Unavailable');
+  // A delayed copy must not renew the deadlines.
+  view.run(structuredClone(data),'receiveSnapshot(snapshot)');
+  assert.equal(view.elements.get('CCLA').textContent,'Unavailable');
+  data.derived.integration.observed_at = new Date(at+6100).toISOString();
+  data.updated_at.CCLA = new Date(at+6200).toISOString();
+  advance(300); view.run(data);
+  assert.equal(view.elements.get('CCLA').textContent,'Unavailable');
+  data.derived.integration.observed_at = 'invalid';
+  view.run(data);
+  assert.equal(view.elements.get('operationPermission').textContent,'Unavailable');
+  assert.equal(view.elements.get('PSOC_RING').textContent,'--');
+});
+
+test('protection matches are tied to verified current readbacks and resolved edits', () => {
+  const view=dashboard(), data=settingsSnapshot();
+  const at=Date.parse(data.updated_at.PRMS), advance=clock(view, at);
+  view.run(data);
+  const note=view.elements.get('deviceCNAM'), badge=view.elements.get('protectionReceipt');
+  assert.ok('data-match' in note.attributes);
+  assert.equal(note.textContent,'Currently: 200 A');
+  assert.equal(badge.textContent,'Last Synced: '+vm.runInContext('shortTimestamp('+at+')',view.context));
+  view.run(data,'$("limitCNAM").value="190"; state.protection.edited.add("cnam"); renderProtection(snapshot)');
+  assert.ok(!('data-match' in note.attributes));
+  view.run(data,'$("limitCNAM").value="200"; state.protection.unresolved.add("cnam"); renderProtection(snapshot)');
+  assert.match(note.textContent,/Unverified edit/);
+  assert.ok(!('data-match' in note.attributes));
+  view.run(data,'state.protection.unresolved.clear();');
+  data.telemetry.PRMS.fault=1;view.run(data);
+  assert.ok(!('data-match' in note.attributes));
+  data.telemetry.PRMS.fault=0;advance(60000);view.run(data,'refreshAgeChips()');
+  assert.match(note.textContent,/Stale/);
+  assert.ok(!('data-match' in note.attributes));
+  data.connection.verified=false; view.run(data);
+  assert.ok(!('data-match' in note.attributes));
+  assert.match(note.textContent,/Unavailable/);
+});
+
+test('BMS geometry labels preserve drafts on Read and withhold matches on stale or unknown data', async () => {
+  const view=dashboard(), data=settingsSnapshot(), at=Date.now(), advance=clock(view,at);
+  data.profile.features.pack_config=true;
+  data.telemetry.PCFG={cell:314,series:16,parallel:6,pack:1884,known:true};
+  data.updated_at.PCFG=new Date(at).toISOString();
+  view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  const box=key=>view.elements.get('geometry-'+key);
+  for(const key of ['cell','series','parallel']) assert.ok('data-match' in box(key).attributes);
+  view.run(data,'$("parallelInput").value="5"; state.configEdited.add("parallelInput"); renderPackPreview()');
+  assert.equal(box('parallel').textContent,'Unsent · Currently: 6');
+  assert.ok(!('data-match' in box('parallel').attributes));
+  advance(60000); view.run(data, 'refreshAgeChips()');
+  assert.match(box('cell').textContent,/Stale/);
+  assert.ok(!('data-match' in box('cell').attributes));
+  const calls=[];
+  view.context.request=async (path,opts)=>{
+    if(path==='/api/state') return data;
+    const command=JSON.parse(opts.body).command; calls.push(command);
+    data.updated_at.PCFG=new Date(at+60000).toISOString();
+    return {operation:{command,status:'confirmed'}};
+  };
+  await vm.runInContext('api=request; sendCurrentCommand("GET+PCFG")',view.context);
+  assert.deepEqual(calls,['GET+PCFG']);
+  assert.ok('data-match' in box('cell').attributes);
+  assert.equal(view.elements.get('parallelInput').value,'5');
+  assert.equal(box('parallel').textContent,'Unsent · Currently: 6');
+  data.command_control.writes_paused=true;view.run(data);
+  assert.ok(!('data-match' in box('series').attributes));
+  data.telemetry.PCFG.known=false;view.run(data);
+  for(const key of ['cell','series','parallel']) {
+    assert.match(box(key).textContent,/Unavailable/);
+    assert.ok(!('data-match' in box(key).attributes));
+  }
+});
+
+test('fixed voltage preview includes both directional plateaus outside the cutoffs and fills its SVG height', () => {
+  const view=dashboard(), data=settingsSnapshot();
+  view.run(data);
+  const chart=view.elements.get('limitChart');
+  chart.clientWidth=238;chart.clientHeight=410;
+  view.run(data,'renderProtection(snapshot)');
+  assert.equal(chart.attributes.viewBox,'0 0 238 410');
+  const ticks=chart.children.filter(c=>c.tag==='text' && /^\d\.\d$/.test(c.textContent));
+  assert.deepEqual(ticks.map(t=>t.textContent),['2.9','3.0','3.1','3.2','3.3','3.4','3.5','3.6','3.7']);
+  const path=key=>chart.children.find(c=>c.tag==='path' && c.attributes.class==='limit-line '+key+'-line').attributes.d;
+  const p=data.telemetry.PRMS;
+  const y=amps=>370-amps/300*(370-44);
+  assert.ok(path('charge').startsWith('M38,'+y(p.cnam)));
+  assert.ok(path('discharge').startsWith('M38,370'));
+  assert.ok(path('charge').endsWith('V370.00H226'));
+  assert.ok(path('discharge').endsWith('V'+y(p.dnam).toFixed(2)+'H226'));
+});
+
+test('only a verified active serial connection gets the green port label', () => {
+  const view=dashboard(), data=settingsSnapshot();
+  data.connection.port='COM8';
+  view.run(data);
+  const badge=view.elements.get('connectionBadge');
+  assert.equal(badge.textContent,'Connected: COM8');assert.equal(badge.className,'badge connected');
+  for(const status of [{verified:false},{verified:true,disconnecting:true},{disconnecting:false,connected:false}]) {
+    Object.assign(data.connection,status);view.run(data);
+    assert.equal(badge.textContent,'Not Connected');assert.equal(badge.className,'badge offline');
+  }
+});
+
+test('geometry write needs a confirmed matching readback before it can show a match', async () => {
+  for (const outcome of ['match','mismatch','uncertain']) {
+    const view=dashboard(), data=settingsSnapshot();
+    data.profile.features.pack_config=true;
+    data.telemetry.PCFG={cell:200,series:16,parallel:4,pack:800,known:true};
+    data.updated_at.PCFG=new Date().toISOString();
+    view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot); $("cellCapacityInput").value="220"; state.configEdited.add("cellCapacityInput")');
+    const calls=[];
+    view.context.request=async (route,options,report) => {
+      if(route==='/api/state') return data;
+      const command=JSON.parse(options.body).command; calls.push(command);
+      if(command.startsWith('SET')) {
+        assert.ok(!('data-match' in view.elements.get('geometry-series').attributes));
+        if(outcome==='uncertain') {
+          report({command,status:'uncertain'});throw Error('uncertain');
+        }
+      } else {
+        data.telemetry.PCFG.cell=outcome==='match'?220:210;
+        data.telemetry.PCFG.pack=data.telemetry.PCFG.cell*4;
+        data.updated_at.PCFG=new Date().toISOString();
+      }
+      return {operation:{status:'confirmed',command}};
+    };
+    await vm.runInContext('api=request; sendPackCommand("SET+PCFG=220:16:4","GET+PCFG")',view.context);
+    assert.equal(view.elements.get('cellCapacityInput').value,'220');
+    const note=view.elements.get('geometry-cell');
+    if(outcome==='match') {
+      assert.equal(note.textContent,'Currently: 220 Ah');assert.ok('data-match' in note.attributes);
+    } else {
+      assert.match(note.textContent,/Unverified edit/);assert.ok(!('data-match' in note.attributes));
+      assert.doesNotMatch(view.elements.get('settingsResult').textContent,/Saved cell configuration/);
+    }
+    assert.equal(calls.length,outcome==='uncertain'?1:2);
+  }
 });

@@ -161,16 +161,22 @@ Operator/Admin request (202)**, stops polling/submissions/reopening immediately,
 rejects unsent queued work and invalidates pending attribution. A background task
 retains ownership of any native write/flush/open until it finishes, then closes
 the port and publishes disconnected state. Repeated Disconnect is idempotent;
-caller cancellation cannot cancel its cleanup. The browser shows “Disconnecting”
-while native I/O is still finishing, then “Disconnected”; a hung OS operation
-keeps that pending state rather than being closed concurrently. Disconnect does
+caller cancellation cannot cancel its cleanup. The header shows **Not Connected** during disconnect and while offline. Debug
+shows the serial status while native I/O finishes. A hung OS operation stays
+pending until cleanup finishes. Disconnect does
 not clear write quarantine. Reconnect enables safe reads; uncertain writes still
 need explicit reconciliation. An open port remains unverified until a successful nonce handshake; the UI
-then labels it “Verified Central”. Connection errors remain visible across telemetry updates.
+then shows **Connected: [port]**. Connection errors remain visible across telemetry updates.
+Browser freshness checks use the backend snapshot’s observation time plus elapsed
+monotonic browser time. A Windows render trace found that the browser wall clock
+could trail this timestamp by 1–4 ms, briefly hiding valid readings. Rerendering a
+snapshot does not renew its expiry. Readings timestamped after their snapshot
+remain unavailable. RTC **Set** continues to use the computer’s wall clock.
+
 HTTP connection-action acknowledgements can arrive after newer WebSocket state.
 The browser re-reads state after the action and rejects HTTP state snapshots when
 another stream update arrived during the request; delayed acknowledgements cannot
-restore an old Disconnecting badge. This orders browser receipts, not firmware
+restore an old connection state. This orders browser receipts, not firmware
 transactions. Queue execution rechecks the current session and role.
 
 | Evidence | Result |

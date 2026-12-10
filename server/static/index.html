@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=22" />
+    <link rel="stylesheet" href="/static/styles.css?v=23" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -43,7 +43,7 @@
             <input id="themeToggle" type="checkbox" />
             <span>Dark</span>
           </label>
-          <div id="connectionBadge" class="badge bad">Disconnected</div>
+          <div id="connectionBadge" class="badge offline">Not Connected</div>
         </div>
       </header>
 
@@ -157,8 +157,17 @@
       </section>
 
       <section id="page-settings" class="page">
+        <section id="operationSettings" class="panel" hidden>
+          <h3>Charge and discharge</h3>
+          <p>Operating permission · <strong id="operationPermission">Unavailable</strong></p>
+          <p class="operation-hint">To alter settings first disable charge and discharge</p>
+          <div class="split-buttons">
+            <button id="enableOperation" type="button" disabled>Enable operation</button>
+            <button id="disableOperation" type="button" class="secondary" disabled>Disable operation</button>
+          </div>
+        </section>
         <section class="panel" id="protectionPanel" hidden>
-          <div class="panel-head"><h2>Protection limits</h2><button id="readProtection" type="button" class="secondary">Read device</button></div>
+          <div class="panel-head"><h2>Protection limits</h2><button id="readProtection" type="button" class="secondary">Read from BMS</button></div>
           <p id="protectionReceipt" class="muted"></p>
           <div class="protection-layout">
             <form id="protectionForm">
@@ -166,27 +175,27 @@
                 <fieldset><legend>Cell voltage</legend>
                   <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" aria-describedby="deviceSLCV" required /></label><small id="deviceSLCV" class="device-limit"></small>
                   <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" aria-describedby="deviceSHCV" required /></label><small id="deviceSHCV" class="device-limit"></small>
-                  <p class="muted" id="voltageCutoffs"></p>
+
                 </fieldset>
                 <fieldset><legend>Charge current</legend>
                   <label>Normal limit (A)<input type="number" id="limitCNAM" step="1" aria-describedby="deviceCNAM" required /></label><small id="deviceCNAM" class="device-limit"></small>
                   <label>Taper limit (A)<input type="number" id="limitCSAM" step="1" aria-describedby="deviceCSAM" required /></label><small id="deviceCSAM" class="device-limit"></small>
-                  <p class="muted" id="chargeCutoff"></p>
+
                 </fieldset>
                 <fieldset><legend>Discharge current</legend>
                   <label>Normal limit (A)<input type="number" id="limitDNAM" step="1" aria-describedby="deviceDNAM" required /></label><small id="deviceDNAM" class="device-limit"></small>
                   <label>Taper limit (A)<input type="number" id="limitDSAM" step="1" aria-describedby="deviceDSAM" required /></label><small id="deviceDSAM" class="device-limit"></small>
-                  <p class="muted" id="dischargeCutoff"></p>
+
                 </fieldset>
                 <fieldset class="temperature-settings" hidden disabled><legend>Charge temperature</legend>
                   <label>Low recovery (°C)<input type="number" id="limitCSTL" step="1" aria-describedby="deviceCSTL" required /></label><small id="deviceCSTL" class="device-limit"></small>
                   <label>High recovery (°C)<input type="number" id="limitCSTH" step="1" aria-describedby="deviceCSTH" required /></label><small id="deviceCSTH" class="device-limit"></small>
-                  <p class="muted" id="chargeTempCutoffs"></p>
+
                 </fieldset>
                 <fieldset class="temperature-settings" hidden disabled><legend>Discharge temperature</legend>
                   <label>Low recovery (°C)<input type="number" id="limitDSTL" step="1" aria-describedby="deviceDSTL" required /></label><small id="deviceDSTL" class="device-limit"></small>
                   <label>High recovery (°C)<input type="number" id="limitDSTH" step="1" aria-describedby="deviceDSTH" required /></label><small id="deviceDSTH" class="device-limit"></small>
-                  <p class="muted" id="dischargeTempCutoffs"></p>
+
                 </fieldset>
               </div>
               <div class="split-buttons">
@@ -198,7 +207,7 @@
             </form>
             <figure class="limit-preview">
               <figcaption>Voltage-only current limits</figcaption>
-              <svg id="limitChart" viewBox="0 0 450 172" role="img" aria-label="Draft voltage-only current limits"></svg>
+              <svg id="limitChart" viewBox="0 0 450 220" role="img" aria-label="Draft voltage-only current limits"></svg>
               <dl id="curveZones" class="curve-zones" hidden>
                 <dt>Discharge taper</dt><dd id="dischargeZone"></dd>
                 <dt>Normal band</dt><dd id="normalZone"></dd>
@@ -222,23 +231,14 @@
           </div>
         </dialog>
         <p id="settingsWriteStatus" class="muted" role="status"></p>
-        <section id="operationSettings" class="panel" hidden>
-          <h3>Charge and discharge</h3>
-          <p>Operating permission · <strong id="operationPermission">Unavailable</strong></p>
-          <div class="split-buttons">
-            <button id="enableOperation" type="button" disabled>Enable operation</button>
-            <button id="disableOperation" type="button" class="secondary" disabled>Disable operation</button>
-          </div>
-        </section>
         <div class="settings-columns">
           <section class="panel current-controls" id="cellSettings">
             <div class="panel-head"><h2>Cell configuration</h2><span>Capacity · <strong id="capacityValue">--</strong></span></div>
             <div id="packConfiguration" class="pack-settings" hidden>
-              <p id="packGeometryStatus" class="muted">Controller geometry unavailable.</p>
               <form id="geometryForm" class="geometry-form">
-                <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required /></label>
-                <label>Cells in series<input id="seriesInput" type="number" value="16" min="16" max="16" readonly /></label>
-                <label>Cells in parallel<input id="parallelInput" type="number" min="1" max="64" step="1" required /></label>
+                <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required aria-describedby="geometry-cell" /><small id="geometry-cell" class="device-limit"></small></label>
+                <label>Cells in series<input id="seriesInput" type="number" value="16" min="16" max="16" readonly aria-describedby="geometry-series" /><small id="geometry-series" class="device-limit"></small></label>
+                <label>Cells in parallel<input id="parallelInput" type="number" min="1" max="64" step="1" required aria-describedby="geometry-parallel" /><small id="geometry-parallel" class="device-limit"></small></label>
                 <button id="applyGeometry" type="submit">Save configuration</button>
               </form>
               <p id="packCapacityPreview" class="muted"></p>
@@ -248,7 +248,8 @@
               <button type="submit">Set capacity</button>
             </form>
             <div class="split-buttons">
-              <button data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
+              <button id="readGeometry" data-command="GET+PCFG" type="button" class="secondary" hidden>Read from BMS</button>
+              <button id="readLegacyCapacity" data-command="GET+CAPA" type="button" class="secondary">Read capacity</button>
             </div>
           </section>
           <section class="panel current-controls" id="chargeSettings">
@@ -388,6 +389,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=33"></script>
+    <script src="/static/app.js?v=34"></script>
   </body>
 </html>

@@ -3,9 +3,9 @@ const state = {
   streamRevision: 0, snapshotStreams: new WeakMap(),
   portsBusy: false, portsError: "", portEdited: false, recovery: { busy: false, error: "" },
   logBaseline: [], loginBusy: false, logoutPending: null,
-  latest: null,
+  latest: null, snapshotClock: null,
   currentHold: null, currentPlotReceipts: null,
-  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(),
+  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), geometryUnverified: false,
   viewLog: null,
   heatmapHover: null,
   lastTempUpdatedAt: null,
@@ -68,9 +68,34 @@ function formatTime(iso) {
   return new Date(iso).toLocaleTimeString();
 }
 
+// Backend timestamps share one clock. Advance it locally between snapshots without
+// moving it backwards when a delayed response arrives or the same snapshot is redrawn.
+function snapshotNow(snapshot = state.latest) {
+  const integration = snapshot?.derived?.integration;
+  if (!integration) return Date.now(); // Older snapshots have no integration clock.
+  const observed = Date.parse(integration.observed_at);
+  if (!Number.isFinite(observed)) return NaN;
+  const tick = performance.now();
+  const clock = state.snapshotClock;
+  if (!clock || observed > clock.time + (tick - clock.tick)) {
+    state.snapshotClock = {time: observed, tick};
+    return observed;
+  }
+  return clock.time + (tick - clock.tick);
+}
+
+function receiptAge(snapshot, timestamp, now = snapshotNow(snapshot)) {
+  const at = Date.parse(timestamp);
+  const integration = snapshot?.derived?.integration;
+  if (integration && !(at <= Date.parse(integration.observed_at))) return NaN;
+  return now - at;
+}
+
 function ageText(iso) {
   if (!iso) return "--";
-  const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  const age = receiptAge(state.latest, iso);
+  if (!(age >= 0)) return "--";
+  const seconds = Math.floor(age / 1000);
   if (seconds < 1) return "live";
   if (seconds < 60) return `${seconds}s old`;
   const minutes = Math.floor(seconds / 60);
@@ -80,7 +105,8 @@ function ageText(iso) {
 
 function ageClass(iso) {
   if (!iso) return "stale";
-  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  const seconds = receiptAge(state.latest, iso) / 1000;
+  if (!(seconds >= 0)) return "stale";
   if (seconds < 2) return "fresh";
   if (seconds < 10) return "warm";
   return "stale";
@@ -192,10 +218,10 @@ function controllerFeatures(snapshot = state.latest) {
   return { capture: true, rtc: true, temperature_source: "b_nodes", current_source: "cumulative_nodes", ...(snapshot?.profile?.features || {}) };
 }
 
-function sourceStatus(snapshot, now = Date.now()) {
+function sourceStatus(snapshot, now = snapshotNow(snapshot)) {
   const at = snapshot.updated_at?.SOUR;
-  const age = now - new Date(at).getTime();
-  return snapshot.connection?.connected === true && snapshot.command_control?.verified !== false && typeof at === "string" && age >= 0 && age <= 6000 &&
+  const age = receiptAge(snapshot, at, now);
+  return snapshot.connection?.connected === true && !snapshot.connection.disconnecting && snapshot.connection.verified !== false && snapshot.command_control?.verified !== false && typeof at === "string" && age >= 0 && age <= 6000 &&
     (!snapshot.connection.last_connected_at || at >= snapshot.connection.last_connected_at) &&
     snapshot.telemetry?.SOUR && typeof snapshot.telemetry.SOUR === "object" ? snapshot.telemetry.SOUR : null;
 }
@@ -215,8 +241,8 @@ function renderProfile(snapshot) {
   if (raw) {
     const integration = snapshot.derived?.integration;
     const estimate = integration?.soc;
-    const now = Date.now();
-    const available = integration?.connected_verified === true && Date.parse(integration.observed_at) <= now &&
+    const now = snapshotNow(snapshot);
+    const available = snapshot.connection?.connected === true && snapshot.connection.verified === true && !snapshot.connection.disconnecting && integration?.connected_verified === true && Date.parse(integration.observed_at) <= now &&
       now < Date.parse(estimate?.valid_until) && Number.isFinite(estimate?.value_percent) &&
       estimate.value_percent >= 0 && estimate.value_percent <= 100;
     percent = available ? estimate.value_percent : null;
@@ -238,11 +264,11 @@ function renderProfile(snapshot) {
   $("sourceStatus").textContent = limitStatus;
   const operation = snapshot.derived?.operation;
   const live = snapshot.connection?.verified === true && snapshot.connection.connected && !snapshot.connection.disconnecting;
-  const current = until => live && Date.now() < Date.parse(until);
+  const current = until => live && snapshotNow(snapshot) < Date.parse(until);
   const permission = current(operation?.valid_until) ? operation.permission : null;
   for (const key of ["CCLA", "DCLA"]) {
     const at = Date.parse(snapshot.updated_at?.[key]);
-    const elapsed = Date.now() - at;
+    const elapsed = receiptAge(snapshot, snapshot.updated_at?.[key]);
     const value = telemetry[key];
     const recent = live && elapsed >= 0 && elapsed < 6000
       && (!snapshot.connection.last_connected_at || at >= Date.parse(snapshot.connection.last_connected_at));
@@ -290,7 +316,7 @@ function applyPermissions() {
   $("readRtc").disabled = !operator || !connected || !features.rtc || state.rtc.busy;
   $("setRtc").disabled = !operator || !connected || !features.rtc || paused || state.rtc.busy || !supportsWrite("RTCT");
   const capture = state.latest?.derived?.b_node?.capture || {};
-  const statusAge = Date.now() - new Date(capture.status_at || state.latest?.updated_at?.BCAP).getTime();
+  const statusAge = receiptAge(state.latest, capture.status_at || state.latest?.updated_at?.BCAP);
   const statusAt = state.latest?.updated_at?.BCAP;
   const currentConnection = typeof statusAt === "string" && (!state.latest?.connection?.last_connected_at || statusAt >= state.latest.connection.last_connected_at);
   const freshIdle = currentConnection && capture.active === false && capture.live_count === 16 && statusAge >= 0 && statusAge <= 6000 && (!capture.error_at || new Date(capture.status_at).getTime() >= new Date(capture.error_at).getTime());
@@ -305,7 +331,7 @@ function applyPermissions() {
   $("applyDirection").disabled = !operator || !connected || paused || state.configBusy || !features.direction || !["0","1"].includes($("shuntDirection").value);
   const operationControl = operator && connected && state.latest?.connection?.verified === true && !state.latest.connection.disconnecting
     && features.operation === true && state.latest.command_control?.capabilities?.includes("txn_oper") && !state.configBusy;
-  $("enableOperation").disabled = !operationControl || paused || !(Date.now() < Date.parse(state.latest?.derived?.operation?.enable_until));
+  $("enableOperation").disabled = !operationControl || paused || !(snapshotNow() < Date.parse(state.latest?.derived?.operation?.enable_until));
   $("disableOperation").disabled = !operationControl;
   $("refreshPorts").disabled = state.portsBusy;
   $("reconcile").disabled = !operator || !connected || state.recovery.busy;
@@ -323,8 +349,15 @@ function clearAccount(message = "") {
   state.socket = null;
   if (socket) socket.close();
   state.latest = null;
+  state.snapshotClock = null;
   state.currentHold = null;
   state.currentPlotReceipts = null;
+  for (const [key] of geometryFields) {
+    const box = $("geometry-" + key);
+    box.textContent = "";
+    box.removeAttribute("data-match");
+    box.removeAttribute("data-unsent");
+  }
   clearProtection();
   state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
   for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
@@ -449,6 +482,7 @@ function render(snapshot) {
   const streamRevision = state.snapshotStreams.get(snapshot);
   if (streamRevision !== undefined && streamRevision < state.streamRevision) return;
   state.latest = snapshot;
+  snapshotNow(snapshot);
   renderProfile(snapshot);
   renderPackSettings(snapshot);
   renderProtection(snapshot);
@@ -460,11 +494,13 @@ function render(snapshot) {
   state.bnode.disconnecting = connection.disconnecting === true || state.connectionBusy && state.bnode.disconnecting;
 
   const badge = $("connectionBadge");
-  badge.textContent = connection.disconnecting ? "Disconnecting · waiting for serial I/O" : connection.connected ? `${connection.verified === false ? "Unverified / read-only" : connection.verified === true ? "Verified Central" : "Port open"} ${connection.port || ""}` : "Disconnected";
-  badge.className = `badge ${connection.connected || connection.disconnecting ? "" : "bad"}`;
+  const connected = connection.connected === true && connection.verified === true && !connection.disconnecting;
+  badge.textContent = connected ? (connection.port ? "Connected: " + connection.port : "Connected") : "Not Connected";
+  badge.className = "badge " + (connected ? "connected" : "offline");
   $("portStatus").textContent = connection.error
     ? `Port ${connection.port || "--"}: ${connection.error}`
-    : `Port ${connection.port || "--"} at ${connection.baudrate || 115200} baud`;
+    : connection.disconnecting ? "Disconnecting · waiting for serial I/O" : connection.connected ?
+      `${connection.verified ? "Verified" : "Unverified"} · Port ${connection.port || "--"} at ${connection.baudrate || 115200} baud` : "Disconnected";
   if (snapshot.selected_usb) $("portStatus").textContent += ` · Selected USB ${snapshot.selected_usb.serial_number} · ${connection.verification || "unverified"}`;
   $("captureCapability").textContent = snapshot.command_control?.capabilities !== undefined ? "Clear removes the active map. Read the order to check the result." : "";
   for (const error of [state.connectionError, state.portsError]) if (error) $("portStatus").textContent += ` · ${error}`;
@@ -1036,7 +1072,7 @@ function renderBNode(bnode, snapshot = state.latest || {}) {
   $("captureUpdate").textContent = currentConnection("BCAP") ? `Controller status: ${ageText(snapshot.updated_at.BCAP)}` : "Waiting for controller status.";
   if (!connected) $("captureMessage").textContent = "";
   const liveAt = capture.status_at || snapshot.updated_at?.BCAP;
-  const liveAge = Date.now() - new Date(liveAt).getTime();
+  const liveAge = receiptAge(snapshot, liveAt);
   const allLive = statusKnown && liveAge >= 0 && liveAge <= 6000 && capture.live_count === 16;
   for (const button of document.querySelectorAll("[data-action]")) {
     button.disabled = !connected || state.bnode.actionBusy ||
@@ -1137,7 +1173,7 @@ function refreshAgeChips() {
   renderAgeChip("voltageAge", updatedAt.VCEL);
   if (state.latest && !(state.latest.derived?.cells || []).some(cell => !cell.stale)) $("voltageAge").textContent = "No valid cells";
   renderAgeChip("tempAge", updatedAt.TEMP);
-  if (state.latest) { renderProfile(state.latest); renderCurrent(state.latest); renderProtection(state.latest); }
+  if (state.latest) { renderProfile(state.latest); renderCurrent(state.latest); renderPackSettings(state.latest); renderProtection(state.latest); }
   if (state.latest) renderBNode(state.latest.derived?.b_node || {}, state.latest);
   if (state.latest) renderRtc(state.latest);
   applyPermissions();
@@ -1148,10 +1184,10 @@ function utcTime(epoch) {
     new Date(epoch * 1000).toISOString().replace(".000Z", " UTC").replace("T", " ") : "Unavailable";
 }
 
-function rtcStatusView(snapshot, now = Date.now()) {
+function rtcStatusView(snapshot, now = snapshotNow(snapshot)) {
   const recent = (key) => {
     const at = snapshot.updated_at?.[key];
-    const age = now - new Date(at).getTime();
+    const age = receiptAge(snapshot, at, now);
     return state.bnode.enabled && snapshot.connection?.connected === true && typeof at === "string" &&
       (!snapshot.connection.last_connected_at || new Date(at).getTime() >= new Date(snapshot.connection.last_connected_at).getTime()) &&
       Number.isFinite(age) && age >= 0 && age <= 6000;
@@ -1362,13 +1398,14 @@ async function sendBNodeAction(action) {
 // Browser display grace only. Device validity flags and backend deadlines remain authoritative.
 function displayReceipt(snapshot, key, now, maxAge = 3000) {
   const at = Date.parse(snapshot.updated_at?.[key]);
+  const age = receiptAge(snapshot, snapshot.updated_at?.[key], now);
   const started = snapshot.connection?.last_connected_at;
   return snapshot.connection?.connected === true && !snapshot.connection.disconnecting &&
     !state.bnode.disconnecting && snapshot.command_control?.verified !== false &&
-    now >= at && now - at <= maxAge && (!started || at >= Date.parse(started));
+    age >= 0 && age <= maxAge && (!started || at >= Date.parse(started));
 }
 
-function currentReadings(snapshot, now = Date.now()) {
+function currentReadings(snapshot, now = snapshotNow(snapshot)) {
   const recent = key => displayReceipt(snapshot, key, now);
   const flag = (key, index) => !Object.hasOwn(snapshot.telemetry || {}, key) || snapshot.telemetry[key]?.[index] === true;
   const shunts = Array.isArray(snapshot.derived?.shunts) ? snapshot.derived.shunts : [];
@@ -1391,12 +1428,12 @@ function currentReadings(snapshot, now = Date.now()) {
 }
 
 function heldCurrentAge(at) {
-  const age = Date.now() - new Date(at).getTime();
+  const age = receiptAge(state.latest, at);
   if (!Number.isFinite(age) || age < 0) return "age unknown";
   return age < 1000 ? "<1s old" : ageText(at);
 }
 
-function displayedCurrent(snapshot, now = Date.now()) {
+function displayedCurrent(snapshot, now = snapshotNow(snapshot)) {
   const live = currentReadings(snapshot, now);
   const connection = snapshot.connection || {};
   if (connection.connected !== true || connection.disconnecting === true || state.bnode.disconnecting || connection.verified === false || snapshot.command_control?.verified === false) {
@@ -1495,7 +1532,7 @@ function renderShuntPlot(readings, stream) {
 }
 
 function renderCurrent(snapshot) {
-  const now = Date.now();
+  const now = snapshotNow(snapshot);
   const readings = displayedCurrent(snapshot, now);
   const features = controllerFeatures(snapshot);
   const raw = features.current_source === "legacy_raw_host";
@@ -1578,10 +1615,13 @@ function clearProtection() {
     input.disabled = true;
     input.removeAttribute("aria-invalid");
     input.removeAttribute("data-unsent");
-    $("device" + key.toUpperCase()).textContent = "";
+    const note = $("device" + key.toUpperCase());
+    note.textContent = "";
+    note.removeAttribute("data-match");
+    note.removeAttribute("data-unsent");
   }
   $("protectionReceipt").textContent = $("protectionResult").textContent = "";
-  for (const id of ["voltageCutoffs","chargeCutoff","dischargeCutoff","chargeTempCutoffs","dischargeTempCutoffs","chargeZone","dischargeZone","normalZone","limitChartStatus"]) $(id).textContent = "";
+  for (const id of ["chargeZone","dischargeZone","normalZone","limitChartStatus"]) $(id).textContent = "";
   $("curveZones").hidden = true;
   $("protectionPanel").hidden = true;
   $("protectionChanges").replaceChildren();
@@ -1605,7 +1645,7 @@ function protectionDraft(actual) {
     return {invalid: ["slcv","shcv"], error: "Cell voltage thresholds must increase between the fixed cutoffs."};
   for (const [normal, taper, max] of [["cnam","csam","cmax"], ["dnam","dsam","dmax"]]) {
     if (!(0 <= v[taper] && v[taper] < v[normal] && v[normal] <= actual[max]))
-      return {invalid: [normal, taper], error: "Each taper limit must be below its normal limit and within the displayed current range."};
+      return {invalid: [normal, taper], error: "Each taper limit must be below its normal limit and within the controller’s current range."};
   }
   if (actual.profile === "v2") {
     for (const [lo, hi, min, max] of [["dstl","dsth","dctl","dcth"], ["cstl","csth","cctl","ccth"]]) {
@@ -1630,8 +1670,8 @@ function voltageLimitsAt(mv, p) {
 function renderLimitPreview(params, invalidDraft = false) {
   const svg = $("limitChart");
   svg.toggleAttribute("hidden", !params);
-  const width = svg.clientWidth || 450;
-  const signature = JSON.stringify([width, params, invalidDraft]);
+  const width = svg.clientWidth || 450, height = svg.clientHeight || 220;
+  const signature = JSON.stringify([width, height, params, invalidDraft]);
   if (svg.dataset.signature === signature) return;
   svg.dataset.signature = signature;
   svg.replaceChildren();
@@ -1644,9 +1684,10 @@ function renderLimitPreview(params, invalidDraft = false) {
   $("normalZone").textContent = range(p.slcv, p.shcv);
   $("chargeZone").textContent = range(p.shcv, p.chcv);
   const max = 300;
-  svg.setAttribute("viewBox", `0 0 ${width} 172`);
-  const left = 38, right = width - 12, top = 44, bottom = 132;
-  const x = mv => left + (mv - p.clcv) / (p.chcv - p.clcv) * (right-left);
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const left = 38, right = width - 12, top = 44, bottom = height - 40;
+  const minMv = 2900, maxMv = 3700;
+  const x = mv => left + (mv - minMv) / (maxMv - minMv) * (right-left);
   const y = amps => bottom - Math.max(0, Math.min(max, amps)) / max * (bottom-top);
   const label = (value, x, y, anchor = "middle") => svgPart(svg, "text", {x, y, "text-anchor":anchor, "font-size":12}, value);
   const line = (x1, y1, x2, y2, cls) => svgPart(svg, "line", {x1,y1,x2,y2,class:cls});
@@ -1667,27 +1708,27 @@ function renderLimitPreview(params, invalidDraft = false) {
     [p.slcv, p.shcv, {class:"normal-zone"}],
     [p.shcv, p.chcv, {fill:"url(#chargeDots) var(--limit-zone-fallback)"}],
   ]) {
-    svgPart(svg, "rect", {x:x(low), y:top, width:x(high)-x(low), height:bottom-top, ...paint});
+    const from = Math.max(low, minMv), to = Math.min(high, maxMv);
+    if (from < to) svgPart(svg, "rect", {x:x(from), y:top, width:x(to)-x(from), height:bottom-top, ...paint});
   }
   for (const at of [0, 100, 200, max]) {
     line(left, y(at), right, y(at), "grid-line");
     label(String(at), left-6, y(at)+4, "end");
   }
   for (const key of ["charge", "discharge"]) {
-    let prev = voltageLimitsAt(p.clcv, p)[key];
+    let prev = voltageLimitsAt(minMv, p)[key];
     let path = `M${left},${y(prev)}`;
-    for (let mv = p.clcv+1; mv <= p.chcv; mv++) {
+    for (let mv = minMv+1; mv <= maxMv; mv++) {
       const amps = voltageLimitsAt(mv, p)[key];
       if (amps !== prev) { path += `H${x(mv).toFixed(2)}V${y(amps).toFixed(2)}`; prev = amps; }
     }
     svgPart(svg, "path", {d:path+"H"+right, class:"limit-line "+key+"-line"});
   }
-  for (const mv of [p.clcv,p.slcv,p.shcv,p.chcv]) {
-    line(x(mv),bottom,x(mv),bottom+5,"grid-line");
+  for (let mv = minMv; mv <= maxMv; mv += 100) {
+    line(x(mv), bottom, x(mv), bottom+5, "grid-line");
+    label((mv/1000).toFixed(1), x(mv), bottom+17);
   }
-  label((p.clcv/1000).toFixed(3),left,149,"start");
-  label((p.chcv/1000).toFixed(3),right,149,"end");
-  label("Cell voltage (V)",(left+right)/2,168);
+  label("Cell voltage (V)", (left+right)/2, height-4);
 }
 
 function protectionBaseline(actual) {
@@ -1697,10 +1738,10 @@ function protectionBaseline(actual) {
 function protectionReceipt(snapshot, key) {
   const at = Date.parse(snapshot.updated_at?.[key]);
   const start = Date.parse(snapshot.connection?.last_connected_at);
-  const age = Date.now() - at;
-  if (!Number.isFinite(at) || age < 0 || at < start) return {label: "Unavailable", current: false};
+  const age = receiptAge(snapshot, snapshot.updated_at?.[key]);
+  if (!snapshot.connection?.connected || !snapshot.connection.verified || snapshot.connection.disconnecting || !(age >= 0) || at < start) return {label: "Unavailable", current: false};
   const current = age < 60000;
-  return {label: (current ? "Current" : "Stale") + " · " + shortTimestamp(at), current};
+  return {at, label: current ? "Current" : "Stale", current};
 }
 
 function renderProtection(snapshot) {
@@ -1731,11 +1772,6 @@ function renderProtection(snapshot) {
     input.disabled = !canEdit || !protectionKeys(schema).includes(key);
     if (!editor.edited.has(key)) input.value = Number.isInteger(actual?.[key]) ? displayLimit(key, actual[key]) : "";
   }
-  $("voltageCutoffs").textContent = actual?.clcv != null && actual?.chcv != null ? `Fixed cutoffs · ${(actual.clcv / 1000).toFixed(3)}–${(actual.chcv / 1000).toFixed(3)} V per cell` : "";
-  $("chargeCutoff").textContent = !atomic && actual?.ccam != null ? `Fixed cutoff · ${actual.ccam} A` : actual?.cmax != null ? `Current range · ${actual.ccam}–${actual.cmax} A` : "";
-  $("dischargeCutoff").textContent = !atomic && actual?.dcam != null ? `Fixed cutoff · ${actual.dcam} A` : actual?.dmax != null ? `Current range · ${actual.dcam}–${actual.dmax} A` : "";
-  for (const [id, low, high] of [["chargeTempCutoffs","cctl","ccth"],["dischargeTempCutoffs","dctl","dcth"]])
-    $(id).textContent = actual?.[low] != null && actual[high] != null ? `Fixed cutoffs · ${actual[low]}–${actual[high]} °C` : "";
   const draft = atomic && actual ? protectionDraft(actual) : {};
   const receipt = protectionReceipt(snapshot, "PRMS");
   if (editor.confirmedRevision != null && (!actual || actual.rev < editor.confirmedRevision)) {
@@ -1743,7 +1779,9 @@ function renderProtection(snapshot) {
     receipt.label = "Awaiting current readback";
   }
   if (editor.reviewingBaseline && actual && protectionBaseline(actual) !== editor.reviewingBaseline) editor.reviewSuperseded = true;
-  $("protectionReceipt").textContent = atomic ? "Device readback · " + (actual ? receipt.label : "Unavailable") : "Device readback";
+  const lastRead = atomic ? actual && receipt : legacy.map(key => protectionReceipt(snapshot, key))
+    .filter(read => Number.isFinite(read.at)).sort((a, b) => b.at - a.at)[0];
+  $("protectionReceipt").textContent = "Last Synced: " + (lastRead?.at ? shortTimestamp(lastRead.at) + (lastRead.current ? "" : " · " + lastRead.label) : "Unavailable");
   for (const key of protectionKeys(schema)) {
     const id = key.toUpperCase();
     const input = $("limit" + id), note = $("device" + id);
@@ -1757,9 +1795,13 @@ function renderProtection(snapshot) {
     input.toggleAttribute("data-unsent", unsent);
     input.setAttribute("aria-invalid", invalid ? "true" : "false");
     note.toggleAttribute("data-unsent", unsent);
+    const read = atomic ? receipt : protectionReceipt(snapshot, id);
+    note.toggleAttribute("data-match", read.current && Number.isInteger(value) &&
+      entered === Number(displayLimit(key, value)) && !unsent && !editor.busy &&
+      !actual?.fault && snapshot.telemetry?.SOUR?.settings_fault !== true && snapshot.derived?.integration?.settings_fault !== true && !snapshot.command_control?.writes_paused);
     const device = Number.isInteger(value) ? displayLimit(key, value) + " " + limitFields[key][1] : "Unavailable";
     const label = invalid ? "Invalid edit" : unresolved ? "Unverified edit" : confirmedDraft ? "Review current value" : different ? "Unsent" : "";
-    note.textContent = [label, "Device: " + device, !atomic && Number.isInteger(value) ? protectionReceipt(snapshot, id).label : ""].filter(Boolean).join(" · ");
+    note.textContent = [label, "Currently: " + (read.at ? device : "Unavailable"), !read.current && read.at ? read.label : ""].filter(Boolean).join(" · ");
   }
   let preview = draft.values ? {...actual, ...draft.values} : null;
   if (!atomic && actual && ["clcv","slcv","shcv","chcv","cnam","csam","dnam","dsam"].every(k => Number.isInteger(actual[k])) &&
@@ -1773,14 +1815,14 @@ function renderProtection(snapshot) {
   }
   const paused = snapshot.command_control?.writes_paused === true;
   const operation = snapshot.derived?.operation;
-  const enabled = operation?.permission === 1 && Date.now() < Date.parse(operation.valid_until);
-  const fresh = Date.now() < Date.parse(snapshot.derived?.protection_save_until);
+  const enabled = operation?.permission === 1 && snapshotNow(snapshot) < Date.parse(operation.valid_until);
+  const fresh = snapshotNow(snapshot) < Date.parse(snapshot.derived?.protection_save_until);
   const block = paused ? "Writes paused. Review controller state in Debug." :
     !snapshot.command_control?.protection_context ? "Reconnect and review device settings." :
     !receipt.current || !actual ? "Read current device settings before setting limits." :
     actual.rev >= 0xffffffff ? "Settings revision exhausted." :
     enabled ? "Disable operation before setting limits." :
-    !fresh && features.operation && !(operation?.permission === 0 && Date.now() < Date.parse(operation.valid_until))
+    !fresh && features.operation && !(operation?.permission === 0 && snapshotNow(snapshot) < Date.parse(operation.valid_until))
       ? "Wait for the device to confirm operation is disabled." :
     !fresh && !features.operation && snapshot.telemetry?.SOUR?.commissioned ? "Inhibit charge and discharge before setting limits." :
     !fresh ? "Wait for fresh zero charge and discharge limits." : "";
@@ -1917,20 +1959,21 @@ function renderPackSettings(snapshot) {
     state.configDraftKey = draftKey;
     $("settingsResult").textContent = $("currentControlError").textContent = "";
     state.configEdited.clear();
+    state.geometryUnverified = false;
     for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
   }
   const currentConnection = key => snapshot.updated_at?.[key] && (!snapshot.connection?.last_connected_at || snapshot.updated_at[key] >= snapshot.connection.last_connected_at);
   const config = currentConnection("PCFG") ? snapshot.telemetry?.PCFG : null;
   $("capacityForm").hidden = features.pack_config === true && config?.known === true;
-  $("packGeometryStatus").textContent = !config ? "Controller geometry unavailable." : config.known ? `Controller: ${config.cell} Ah per cell · ${config.series}S${config.parallel}P · ${config.pack} Ah pack` : `Controller geometry unknown · ${config.pack} Ah capacity`;
-  if (config?.known) {
-    if (!state.configEdited.has("cellCapacityInput")) $("cellCapacityInput").value = String(config.cell);
-    if (!state.configEdited.has("parallelInput")) $("parallelInput").value = String(config.parallel);
+  $("readGeometry").hidden = !features.pack_config;
+  $("readLegacyCapacity").hidden = !!features.pack_config;
+  for (const [key, id] of geometryFields) {
+    if (!state.configEdited.has(id)) $(id).value = config?.known && Number.isInteger(config[key]) ? String(config[key]) : key === "series" ? "16" : "";
   }
   const direction = currentConnection("SDIR") ? snapshot.telemetry?.SDIR : null;
   $("shuntDirectionStatus").textContent = direction === 0 ? "Controller direction: normal" : direction === 1 ? "Controller direction: reversed" : "Controller direction unavailable.";
   if (!state.configEdited.has("shuntDirection") && (direction === 0 || direction === 1)) $("shuntDirection").value = String(direction);
-  renderPackPreview();
+  renderPackPreview(snapshot);
 }
 
 function geometryValid() {
@@ -1938,9 +1981,26 @@ function geometryValid() {
   return Number.isInteger(cell) && cell >= 1 && cell <= 2000 && Number.isInteger(parallel) && parallel >= 1 && parallel <= 64 && cell * parallel <= 2000;
 }
 
-function renderPackPreview() {
+const geometryFields = [["cell", "cellCapacityInput"], ["series", "seriesInput"], ["parallel", "parallelInput"]];
+
+function renderPackPreview(snapshot = state.latest) {
   const cell = Number($("cellCapacityInput").value), parallel = Number($("parallelInput").value);
   const valid = geometryValid();
+  const read = protectionReceipt(snapshot, "PCFG");
+  const config = snapshot.telemetry?.PCFG;
+  for (const [key, id] of geometryFields) {
+    const note = $("geometry-" + key), input = $(id);
+    const known = config?.known === true && Number.isInteger(config[key]) && Number.isFinite(read.at);
+    const edited = state.configEdited.has(id);
+    const equal = known && input.value !== "" && Number(input.value) === config[key];
+    const dirty = edited && (!equal || !valid);
+    const status = state.geometryUnverified ? (state.configBusy ? "Checking readback" : "Unverified edit") : dirty ? "Unsent" : "";
+    note.toggleAttribute("data-unsent", !!status);
+    note.toggleAttribute("data-match", equal && valid && read.current && !status && !state.configBusy &&
+      !snapshot.command_control?.writes_paused && snapshot.telemetry?.SOUR?.settings_fault !== true && snapshot.derived?.integration?.settings_fault !== true);
+    note.textContent = [status, "Currently: " + (known ? config[key] + (key === "cell" ? " Ah" : "") : "Unavailable"),
+      known && !read.current ? read.label : ""].filter(Boolean).join(" · ");
+  }
   $("packCapacityPreview").textContent = valid ? `Pack capacity: ${cell * parallel} Ah` : "Enter whole numbers. Capacity must be at most 2000 Ah.";
   applyPermissions();
 }
@@ -1950,7 +2010,9 @@ async function sendPackCommand(command, readback) {
   const epoch = state.sessionEpoch;
   const controller = state.configDraftKey;
   const sequence = ++state.settingsRequest;
+  const geometry = command.startsWith("SET+PCFG=");
   state.configBusy = true;
+  if (geometry) { state.geometryUnverified = true; renderPackPreview(); }
   $("currentControlError").textContent = $("settingsResult").textContent = "";
   applyPermissions();
   let operation;
@@ -1963,12 +2025,19 @@ async function sendPackCommand(command, readback) {
     const result = await api("/api/command", {method:"POST", body:JSON.stringify({command})}, report);
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     if (!result.operation) throw new Error("No confirmation received.");
-    if (sequence === state.settingsRequest) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
-    await api("/api/command", {method:"POST", body:JSON.stringify({command:readback})});
+    if (!geometry && sequence === state.settingsRequest) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
+    const read = await api("/api/command", {method:"POST", body:JSON.stringify({command:readback})});
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     const snapshot = await api("/api/state");
     if (epoch === state.sessionEpoch) {
       render(snapshot);
+      if (geometry && controller === state.configDraftKey) {
+        const config = state.latest?.telemetry?.PCFG;
+        state.geometryUnverified = !(result.operation.command === command && result.operation.status === "confirmed" &&
+          read.operation?.command === readback && read.operation?.status === "confirmed" && config?.known &&
+          protectionReceipt(state.latest, "PCFG").current && command === `SET+PCFG=${config.cell}:${config.series}:${config.parallel}`);
+        if (state.geometryUnverified) throw new Error("Cell configuration readback did not confirm these values.");
+      }
       if (sequence === state.settingsRequest && controller === state.configDraftKey) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
     }
   } catch (error) {
@@ -1977,7 +2046,7 @@ async function sendPackCommand(command, readback) {
       $("currentControlError").textContent = error.message;
     }
   } finally {
-    if (epoch === state.sessionEpoch) { state.configBusy = false; applyPermissions(); }
+    if (epoch === state.sessionEpoch) { state.configBusy = false; if (state.latest) renderPackSettings(state.latest); applyPermissions(); }
   }
 }
 
@@ -1998,6 +2067,17 @@ async function sendCurrentCommand(command, fromSettings = true) {
     const result = await api("/api/command", { method: "POST", body: JSON.stringify({ command }) }, report);
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     if (!result.operation) throw new Error("No confirmation received.");
+    if (command === "GET+PCFG" && result.operation.command === command && result.operation.status === "confirmed") {
+      const snapshot = await api("/api/state");
+      if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
+      render(snapshot);
+      if (controller !== state.configDraftKey) return;
+      if (protectionReceipt(state.latest, "PCFG").current && !state.latest.command_control?.writes_paused &&
+          state.latest.telemetry?.PCFG?.known && !state.configBusy) {
+        state.geometryUnverified = false;
+        renderPackPreview();
+      }
+    }
     if (fromSettings && sequence === state.settingsRequest) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
   } catch (error) {
     if ((!fromSettings || sequence === state.settingsRequest) && epoch === state.sessionEpoch && controller === state.configDraftKey) {

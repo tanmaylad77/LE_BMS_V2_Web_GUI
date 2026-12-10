@@ -7,21 +7,25 @@ Open **Settings** on a verified controller to view its protection limits. The fi
 | Low and high cell voltage taper/recovery thresholds | Editable | Editable |
 | Normal and taper current, separately for charge and discharge | Editable | Editable |
 | Low and high temperature recovery, separately for charge and discharge | External monitoring | Editable |
-| Critical voltage, current and applicable temperature cutoffs | Read-only | Read-only |
+| Critical voltage, current and applicable temperature cutoffs | Fixed by firmware | Fixed by firmware |
 
-These fields correspond to the original desktop parameter editor. The GUI reads the controller before populating values. Older verified firmware supports individual parameter reads through **Read device**, with editing unavailable. Editable protection settings require `txn_prms` and the matching `prms_v1` or `prms_v2` schema. Viewers can inspect the shared cached readings. [Original desktop parameters](https://github.com/tanmaylad77/CentralUnit_ConfigTool/blob/eeeb45b33e004f523fffb8f5bb2a61fcbe6f0be9/bms_stateclass.py)
+These fields correspond to the original desktop parameter editor. The GUI reads the controller before populating values. Older verified firmware supports individual parameter reads through **Read from BMS**, with editing unavailable. Editable protection settings require `txn_prms` and the matching `prms_v1` or `prms_v2` schema. Viewers can inspect the shared cached readings. [Original desktop parameters](https://github.com/tanmaylad77/CentralUnit_ConfigTool/blob/eeeb45b33e004f523fffb8f5bb2a61fcbe6f0be9/bms_stateclass.py)
 
 Keep interface copy concise and operator-facing. Label controls and report outcomes directly. Explain actionable errors and immediate consequences of an action in the interface. Keep tutorials, policy background and engineering notes in the guide.
 
 ## Voltage-only preview
 
-The plot beside **Protection limits** updates as you edit. Its vertical axis stays at 0–300 A as limits change. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. A dashed curve and diagonal hatching identify discharge. A solid curve and dotted taper region identify charge. The normal band has a plain fill. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
+The plot beside **Protection limits** updates as you edit. Its vertical axis stays at 0–300 A as limits change. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. The voltage axis spans 2.9–3.7 V with 0.1 V ticks. A dashed curve and diagonal hatching identify discharge. A solid curve and dotted taper region identify charge. The normal band has a plain fill. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
 
 Invalid or incomplete proposals clear the curves. Editing the preview sends no command. A source comparison against Central’s compiled voltage policy covered 23,436 direction/voltage comparisons across 18 parameter sets, including adjacent thresholds and zero taper current.
 
+Under **Cell configuration**, each geometry input has its own BMS readback.
+**Read from BMS** fetches the current geometry and preserves edits. Controllers
+with the older capacity-only interface retain **Read capacity**.
+
 ## Read, review and set protection limits
 
-1. **Read device** refreshes the boxed device readings beneath the editable values. Check the readback time and its **Current**, **Stale** or **Unavailable** status. The device value is what the controller reports from RAM. A storage fault is shown separately.
+1. **Read from BMS** refreshes the boxed device readings beneath the editable values. **Last Synced** shows the BMS read time. A green **Currently** box means the entered value matches a fresh verified reading. Stale, unavailable and unverified readings remain unhighlighted. The device value is what the controller reports from RAM. A storage fault is shown separately.
 2. Edit the desired values. A red field and **Unsent** or **Invalid edit** label identify a draft. Reads and telemetry refreshes preserve the draft. **Discard edits** copies the displayed device values back into the inputs.
 3. Select **Review changes** to read the device again and compare each current value with its proposed replacement. Review opens a modal dialog and sends only reads. It works while operation is enabled. Close or press Escape to return to the draft. Opening Review again reads the controller again. Editing a field or receiving a different settings revision requires another review.
 4. To apply the reviewed values, use **Disable operation** on controllers that support it. Wait for fresh inhibited permission and both zero current limits observed after the controller acknowledges Disable. Select **Set on device** in the review dialog. The dialog shows the pending status until the broker returns a result. Enabling operation afterward is a separate operator action.
