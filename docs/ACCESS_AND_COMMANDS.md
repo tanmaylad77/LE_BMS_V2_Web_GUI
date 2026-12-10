@@ -169,7 +169,7 @@ need explicit reconciliation. An open port remains unverified until a successful
 then shows **Connected: [port]**. Connection errors remain visible across telemetry updates.
 Browser freshness checks use the backend snapshot’s observation time plus elapsed
 monotonic browser time. A Windows render trace found that the browser wall clock
-could trail this timestamp by 1–4 ms, briefly hiding valid readings. Rerendering a
+could trail this timestamp by 1–9 ms, briefly hiding valid readings. Rerendering a
 snapshot does not renew its expiry. Readings timestamped after their snapshot
 remain unavailable. RTC **Set** continues to use the computer’s wall clock.
 

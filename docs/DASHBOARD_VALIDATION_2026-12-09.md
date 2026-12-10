@@ -142,3 +142,27 @@ stayed connected, all 16 cells and the selected shunt stayed fresh, and
 protection revision 7 retained its 180 A charge taper and active 200 A charge
 and 250 A discharge limits. The deployment kept the existing app window and
 backend running and issued no controller settings writes.
+
+## 10 December 2026 — Settings readbacks and display timing
+
+Before revision `6a5f40e`, a Windows Edge trace recorded 44 renders with
+missing SoC, 14 with unavailable limits and 7 with a controller-status warning.
+The browser’s wall clock trailed the server’s observation timestamp by 1–9 ms.
+With freshness measured on the snapshot clock, all 41 traced renders in 30 seconds
+showed SoC and limits without the warning. The macOS suite passed 276 tests
+with 9 Windows-specific skips, and all 95 frontend tests passed.
+
+Windows Edge showed the green verified-port badge, operating controls at the
+top of Settings, and nine matching protection and geometry readback boxes.
+Reading and reviewing a 179 A draft preserved its 180 A BMS readback. Set stayed
+disabled while operation was enabled, and Discard restored 180 A. Reading cell
+configuration also preserved a 315 Ah draft beside the 314 Ah BMS value. The
+preview used the available panel height and labelled every 0.1 V from 2.9 to
+3.7 V. Checks at 1440 px and 320 px found no horizontal overflow or script errors.
+
+All 12 read-only deployment checks passed across 25 snapshots in 22.48 seconds.
+Three served assets matched the commit and anonymous state access returned 401.
+The same backend and serial connection retained revision 7, the 180 A charge
+taper and enabled 200 A charge / 250 A discharge limits. All 16 cells and
+the selected shunt stayed fresh, CAN error counts held steady, and writes
+remained available. Validation issued no controller settings writes.
