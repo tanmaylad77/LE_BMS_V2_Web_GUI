@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=34" />
+    <link rel="stylesheet" href="/static/styles.css?v=35" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -270,7 +270,7 @@
             </div>
           </section>
           <section class="panel current-controls" id="chargeSettings">
-            <div class="panel-head"><h2>State of charge</h2><strong id="socValue">--</strong></div>
+            <div class="panel-head"><h2>State of charge</h2><strong id="socValue" class="device-limit">Currently: Unavailable</strong></div>
             <form id="socForm" class="command-form">
               <label>State of charge (%)<input id="socInput" type="number" min="0" max="100" step="0.01" required /></label>
               <button type="submit">Anchor SoC</button>
@@ -406,6 +406,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=42"></script>
+    <script src="/static/app.js?v=43"></script>
   </body>
 </html>

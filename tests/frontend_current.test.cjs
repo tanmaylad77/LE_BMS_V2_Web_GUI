@@ -696,10 +696,13 @@ test('V1 anchored estimates render both limits and expire without enabling opera
   data.derived.integration = {connected_verified:true, observed_at:new Date(now).toISOString(),
     soc:{quality:'runtime_estimate', trusted:true, valid_until:new Date(now + 5000).toISOString()}};
   for (const [percent, text] of [[0, '0.00 %'], [100, '100 %']]) {
-    data.derived.integration.soc.value_percent = percent;
+    data.telemetry.PSOC = data.derived.integration.soc.value_percent = percent;
+    data.updated_at.PSOC = data.updated_at.SVAL = data.updated_at.SOUR;
+    data.telemetry.SVAL = true;
     view.run(data);
     assert.equal(view.elements.get('PSOC_RING').textContent, text);
-    assert.equal(view.elements.get('socValue').textContent, text);
+    assert.equal(view.elements.get('socValue').textContent, 'Currently: '+percent.toFixed(2)+'%');
+    assert.ok('data-match' in view.elements.get('socValue').attributes);
     assert.equal(view.elements.get('socRing').style['--soc-fill'], percent + '%');
     assert.equal(view.elements.get('svalChip').textContent, 'Runtime estimate');
     assert.match(view.elements.get('sourceStatus').textContent, /inhibited/);
@@ -1903,5 +1906,78 @@ test('tab entry direction follows the selected tab through jumps and rapid rever
     view.run(snapshot(), 'receiveSnapshot(snapshot)');
     assert.equal(entries.length, count);
     assert.equal(entry.canceled, false);
+  }
+});
+
+function socSnapshot(legacy = true) {
+  const data = v1Snapshot(), stamp = data.updated_at.SOUR;
+  data.telemetry.PSOC = 80.1;
+  data.telemetry.SVAL = true;
+  data.updated_at.PSOC = data.updated_at.SVAL = stamp;
+  if (!legacy) {
+    data.profile.features.current_source = 'cumulative_nodes';
+    data.profile.features.source_status = false;
+    delete data.updated_at.SOUR;
+    delete data.telemetry.SOUR;
+  }
+  data.derived.integration = {connected_verified:true, observed_at:stamp,
+    soc:{value_percent:80.1, trusted:true, quality:legacy ? 'runtime_estimate' : 'trusted_cumulative',
+      valid_until:new Date(Date.parse(stamp)+6000).toISOString()}};
+  return data;
+}
+
+test('Settings SoC shows only the controller value, expires without traffic, and isolates connection and trust', () => {
+  for (const legacy of [true,false]) {
+    const data=socSnapshot(legacy), view=dashboard(), at=Date.parse(data.updated_at.PSOC);
+    const advance=clock(view,at);
+    view.run(data);
+    const box=view.elements.get('socValue');
+    view.run(data,'$("socInput").value="12"; refreshAgeChips()');
+    assert.equal(box.textContent,'Currently: 80.10%');
+    assert.ok('data-match' in box.attributes);
+    for (const [obj,key,value] of [
+      [data.telemetry,'SVAL',false], [data.derived.integration.soc,'trusted',false],
+      [data.derived.integration,'settings_fault',true], [data.command_control,'writes_paused',true],
+      [data.connection,'verified',false], [data.connection,'disconnecting',true],
+      [data.updated_at,'SVAL',new Date(at+1).toISOString()],
+      [data.connection,'last_connected_at',new Date(at+1).toISOString()],
+      ...(legacy ? [[data.telemetry.SOUR,'settings_fault',true]] : [])
+    ]) {
+      const original=obj[key]; obj[key]=value; view.run(data); assert.ok(!('data-match' in box.attributes),key);
+      obj[key]=original; view.run(data); assert.ok('data-match' in box.attributes,key);
+    }
+    for (const key of legacy ? ['SOUR','SVAL','PSOC'] : ['SVAL','PSOC']) {
+      const original=data.updated_at[key];
+      data.updated_at[key]=new Date(at-6000).toISOString(); view.run(data);
+      assert.ok('data-stale' in box.attributes,key); assert.ok(!('data-match' in box.attributes));
+      data.updated_at[key]=original;
+    }
+    advance(6000); view.run(data,'refreshAgeChips()');
+    assert.equal(box.textContent,'Currently: 80.10% · Stale'); assert.ok('data-stale' in box.attributes);
+    data.connection.connected=false; view.run(data); assert.equal(box.textContent,'Currently: Unavailable');
+  }
+});
+
+test('an SoC anchor keeps its broker outcome separate from the next live measurement', async () => {
+  for (const outcome of ['confirmed','uncertain','rejected']) {
+    const view=dashboard(), data=socSnapshot(), at=Date.parse(data.updated_at.PSOC);
+    clock(view,at); view.run(data);
+    const box=view.elements.get('socValue');
+    view.context.request=async(path,opts,report)=>{
+      const command=JSON.parse(opts.body).command;
+      assert.equal(command,'SET+PSOC=5000');
+      assert.equal(box.textContent,'Currently: 80.10% · Setting SoC…'); assert.ok(!('data-match' in box.attributes));
+      const operation={command,status:outcome,completed_at:at/1000}; report(operation);
+      if(outcome!=='confirmed') throw Error(outcome);
+      return {operation};
+    };
+    await vm.runInContext('api=request; sendCurrentCommand("SET+PSOC=5000")',view.context);
+    if(outcome==='confirmed') assert.match(box.textContent,/Awaiting readback/);
+    else if(outcome==='uncertain') assert.match(box.textContent,/Unverified edit/);
+    assert.equal('data-match' in box.attributes,outcome==='rejected');
+    data.telemetry.PSOC=data.derived.integration.soc.value_percent=50.01;
+    data.updated_at.PSOC=data.derived.integration.observed_at=new Date(at+5).toISOString(); view.run(data);
+    assert.match(box.textContent,/Currently: 50.01%/);
+    assert.equal('data-match' in box.attributes,outcome!=='uncertain');
   }
 });

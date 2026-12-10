@@ -928,7 +928,8 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 @container (max-width: 21rem) {
   .protection-fields, .cell-voltage-settings { grid-template-columns: minmax(0, 1fr); }
 }
-#protectionForm input[type="number"] { min-height: 46px; padding: 6px 10px; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+#page-settings input[type="number"] { font-weight: 400; }
+#protectionForm input[type="number"] { min-height: 46px; padding: 6px 10px; font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
 #protectionForm input[data-unsent], #geometryForm input[data-unsent], #shuntDirection[data-unsent], #capacityInput[data-unsent] { border-color: var(--bad); color: var(--bad); }
 .device-limit {
   display: block;
@@ -938,7 +939,7 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
   background: var(--bg);
   color: var(--text);
   font-size: 1rem;
-  font-weight: 650;
+  font-weight: 500;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;

@@ -134,7 +134,7 @@ controller may still inhibit both operating limits. Real temperature channels st
 Victron 10°C default is separately labelled configured/unmeasured.
 
 Pack configuration uses integer cell Ah, 16 series and parallel count; only
-parallel multiplies Ah (314 × 6 = 1884 Ah). The **Currently:** boxes in Settings show the controller’s latest capacity and shunt direction. Geometry and direction are sent to
+parallel multiplies Ah (314 × 6 = 1884 Ah). The **Currently:** boxes in Settings show the controller’s latest capacity, state of charge and shunt direction. Geometry and direction are sent to
 Central through correlated transactions. Successful application clears baselines
 and SoC trust; it does not complete commissioning. Old V2 firmware retains its
 existing controls when new setting capabilities are absent.

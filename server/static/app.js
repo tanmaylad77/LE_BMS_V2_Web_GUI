@@ -5,7 +5,7 @@ const state = {
   logBaseline: [], loginBusy: false, logoutPending: null,
   latest: null, snapshotClock: null,
   currentHold: null, currentPlotReceipts: null,
-  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), packChecks: {}, operationPending: null,
+  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), packChecks: {}, socConfirmedAt: null, operationPending: null,
   logKeys: [],
   heatmapHover: null,
   lastTempUpdatedAt: null,
@@ -255,7 +255,7 @@ function renderProfile(snapshot) {
   }
   $("svalChip").textContent = label;
   $("svalChip").style.color = color;
-  $("PSOC_RING").textContent = $("socValue").textContent = formatValue(raw ? percent : telemetry.PSOC, "%");
+  $("PSOC_RING").textContent = formatValue(raw ? percent : telemetry.PSOC, "%");
   $("socRing").style.setProperty("--soc-fill", `${percent ?? 0}%`);
   const limitStatus = fault === true ? "Settings fault · Charge and discharge inhibited" :
     !source ? "Controller status unavailable" : source.settings_fault !== false ? "Settings status unavailable" :
@@ -385,18 +385,18 @@ function clearAccount(message = "") {
   state.currentHold = null;
   state.currentPlotReceipts = null;
   for (const id of [...geometryFields.map(([, input]) => input), "shuntDirection", "capacityInput"]) $(id).removeAttribute("data-unsent");
-  for (const id of [...geometryFields.map(([key]) => "geometry-" + key), "capacityValue", "shuntDirectionStatus"]) {
+  for (const id of [...geometryFields.map(([key]) => "geometry-" + key), "capacityValue", "shuntDirectionStatus", "socValue"]) {
     const box = $(id);
     box.textContent = "";
     box.removeAttribute("data-stale");
     box.removeAttribute("data-match");
     box.removeAttribute("data-unsent");
   }
-  state.packChecks = {};
+  state.packChecks = {}; state.socConfirmedAt = null;
   clearProtection();
   state.operationPending = null;
   state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
-  for (const id of ["cellCapacityInput", "parallelInput", "capacityInput", "shuntDirection"]) $(id).value = "";
+  for (const id of ["cellCapacityInput", "parallelInput", "capacityInput", "shuntDirection", "socInput"]) $(id).value = "";
   state.logKeys = [];
   state.logBaseline = [];
   state.portEdited = false;
@@ -1926,12 +1926,12 @@ function protectionBaseline(actual) {
   return actual ? [actual.profile, actual.rev, actual.fault, ...protectionKeys(actual.profile).map(key => actual[key])].join(":") : null;
 }
 
-function protectionReceipt(snapshot, key) {
+function protectionReceipt(snapshot, key, maxAge = 60000) {
   const at = Date.parse(snapshot.updated_at?.[key]);
   const start = Date.parse(snapshot.connection?.last_connected_at);
   const age = receiptAge(snapshot, snapshot.updated_at?.[key]);
   if (!snapshot.connection?.connected || !snapshot.connection.verified || snapshot.command_control?.verified === false || snapshot.connection.disconnecting || !(age >= 0) || at < start) return {label: "Unavailable", current: false};
-  const current = age < 60000;
+  const current = age < maxAge;
   return {at, label: current ? "Current" : "Stale", current};
 }
 
@@ -2159,8 +2159,8 @@ function renderPackSettings(snapshot) {
     state.operationPending = null;
     $("settingsResult").textContent = $("currentControlError").textContent = "";
     state.configEdited.clear();
-    state.packChecks = {};
-    for (const id of ["cellCapacityInput", "parallelInput", "capacityInput", "shuntDirection"]) $(id).value = "";
+    state.packChecks = {}; state.socConfirmedAt = null;
+    for (const id of ["cellCapacityInput", "parallelInput", "capacityInput", "shuntDirection", "socInput"]) $(id).value = "";
   }
   const config = protectionReceipt(snapshot, "PCFG").at ? snapshot.telemetry?.PCFG : null;
   $("capacityInput").max = String(maxPackAh(snapshot));
@@ -2232,14 +2232,39 @@ function renderPackPreview(snapshot = state.latest) {
   const dirty = edited && (!direction || select.value !== String(dir));
   select.toggleAttribute("data-unsent", dirty || !!state.packChecks.SDIR);
   renderCurrentBox("shuntDirectionStatus", direction, dirRead, dirty, state.packChecks.SDIR, healthy);
+  renderSocReadback(snapshot, healthy);
   applyPermissions();
 }
 
-function renderCurrentBox(id, value, read, dirty, check, healthy) {
+function renderSocReadback(snapshot, healthy) {
+  const read = protectionReceipt(snapshot, "PSOC", 6000);
+  const value = snapshot.telemetry?.PSOC;
+  const percent = Number.isFinite(value) && value >= 0 && value <= 100 ? value.toFixed(2) + "%" : null;
+  const integration = snapshot.derived?.integration;
+  const estimate = integration?.soc;
+  const validity = protectionReceipt(snapshot, "SVAL", 6000);
+  const features = controllerFeatures(snapshot);
+  const source = features.source_status ? protectionReceipt(snapshot, "SOUR", 6000) : null;
+  const now = snapshotNow(snapshot), deadline = Date.parse(estimate?.valid_until);
+  const stale = validity.label === "Stale" || source?.label === "Stale" || now >= deadline;
+  if (stale && read.current) { read.current = false; read.label = "Stale"; }
+  const trusted = integration?.connected_verified === true && estimate?.trusted === true &&
+    estimate.quality === (features.current_source === "legacy_raw_host" ? "runtime_estimate" : "trusted_cumulative") &&
+    estimate.value_percent === value && now < deadline && validity.current && snapshot.telemetry.SVAL === true &&
+    (!source || (source.current && snapshot.telemetry.SOUR?.settings_fault === false));
+
+  // The anchor ACK confirms the write. A subsequent measurement may already have moved.
+  const waiting = state.socConfirmedAt !== null && !(read.at > state.socConfirmedAt);
+  const check = state.packChecks.PSOC || state.packChecks.PCFG || state.packChecks.CAPA || state.packChecks.SDIR;
+  const qualification = waiting ? "Awaiting readback" : !trusted ? "Untrusted" : "";
+  renderCurrentBox("socValue", percent, read, false, check, healthy && trusted && !waiting, qualification);
+}
+
+function renderCurrentBox(id, value, read, dirty, check, healthy, qualification = "") {
   const box = $(id);
   const known = value !== null && Number.isFinite(read.at);
   const stale = known && !read.current;
-  box.textContent = ["Currently: " + (known ? value : "Unavailable"), stale ? read.label : "", check || (dirty ? "Unsent" : "")].filter(Boolean).join(" · ");
+  box.textContent = ["Currently: " + (known ? value : "Unavailable"), stale ? read.label : "", check || (dirty ? "Unsent" : known && !stale ? qualification : "")].filter(Boolean).join(" · ");
   box.toggleAttribute("data-match", known && read.current && healthy && !dirty && !check);
   box.toggleAttribute("data-stale", stale);
   box.toggleAttribute("data-unsent", !stale && (!!check || dirty));
@@ -2308,6 +2333,13 @@ async function sendPackCommand(command, readback) {
 async function sendCurrentCommand(command, fromSettings = true) {
   const epoch = state.sessionEpoch;
   const controller = state.configDraftKey;
+  const anchor = command.startsWith("SET+PSOC=");
+  if (anchor && state.packChecks.PSOC === "Setting SoC…") return;
+  const previousCheck = state.packChecks.PSOC;
+  if (anchor) {
+    state.packChecks.PSOC = "Setting SoC…";
+    if (state.latest) renderPackPreview();
+  }
   const sequence = fromSettings ? ++state.settingsRequest : null;
   const errorField = $(fromSettings ? "currentControlError" : "commandError");
   errorField.textContent = "";
@@ -2322,14 +2354,21 @@ async function sendCurrentCommand(command, fromSettings = true) {
     const result = await api("/api/command", { method: "POST", body: JSON.stringify({ command }) }, report);
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     if (!result.operation) throw new Error("No confirmation received.");
+    if (anchor) {
+      if (result.operation.command !== command || result.operation.status !== "confirmed") throw new Error("SoC anchor outcome unknown.");
+      state.socConfirmedAt = Number.isFinite(result.operation.completed_at) ? result.operation.completed_at * 1000 : snapshotNow();
+      delete state.packChecks.PSOC;
+      if (state.latest) renderPackPreview();
+    }
     const key = command.slice(4);
-    const reviewRead = command === "GET+PCFG" || (state.packChecks[key] && ["GET+CAPA", "GET+SDIR"].includes(command));
+    const reviewRead = command === "GET+PCFG" || (state.packChecks[key] && ["GET+CAPA", "GET+SDIR", "GET+PSOC"].includes(command));
     if (reviewRead && result.operation.command === command && result.operation.status === "confirmed") {
       const snapshot = await api("/api/state");
       if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
       render(snapshot);
       if (controller !== state.configDraftKey) return;
-      if (protectionReceipt(state.latest, key).current && !state.latest.command_control?.writes_paused &&
+      if (protectionReceipt(state.latest, key, key === "PSOC" ? 6000 : 60000).current && !state.latest.command_control?.writes_paused &&
+          (key !== "PSOC" || state.packChecks.PSOC === "Unverified edit") &&
           (key !== "PCFG" || state.latest.telemetry?.PCFG?.known) && !state.configBusy) {
         delete state.packChecks[key];
         renderPackPreview();
@@ -2337,6 +2376,12 @@ async function sendCurrentCommand(command, fromSettings = true) {
     }
     if (fromSettings && sequence === state.settingsRequest) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
   } catch (error) {
+    if (anchor && epoch === state.sessionEpoch && controller === state.configDraftKey) {
+      if (operation?.command === command && operation.status === "rejected") {
+        state.packChecks.PSOC = previousCheck;
+      } else state.packChecks.PSOC = "Unverified edit";
+      if (state.latest) renderPackPreview();
+    }
     if ((!fromSettings || sequence === state.settingsRequest) && epoch === state.sessionEpoch && controller === state.configDraftKey) {
       if (fromSettings && operation?.status === "pending") $("settingsResult").textContent = lastAction(operation, "Outcome unknown");
       errorField.textContent = error.message;
@@ -2509,7 +2554,10 @@ async function boot() {
     const command = $("commandInput").value;
     $("commandError").textContent = "";
     try {
-      await api("/api/command", {
+      if (command.startsWith("SET+PSOC=")) {
+        await sendCurrentCommand(command, false);
+        if ($("commandError").textContent) return;
+      } else await api("/api/command", {
         method: "POST",
         body: JSON.stringify({ command }),
       });

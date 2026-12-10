@@ -48,6 +48,12 @@ before another poll for the same setting starts. Known expired readings show
 **Read from BMS** fetches the current geometry and preserves edits. Controllers
 with the older capacity-only interface retain **Read capacity**.
 
+The **State of charge** header shows the latest BMS percentage to two decimal places.
+Green means the estimate is trusted and its supporting readings are fresh. After six
+seconds a retained reading shows **Stale** in amber. Editing the anchor leaves the
+readback visible. A confirmed anchor waits for the next BMS measurement, which can
+already differ from the anchor as the pack charges or discharges.
+
 ## Read, review and set protection limits
 
 1. **Read from BMS** refreshes the boxed device readings beneath the editable values. **Last Synced** shows the BMS read time. A green **Currently** box means the entered value matches a fresh verified reading. Amber **Stale** boxes identify readings at least 60 seconds old. An unsent input stays red beside an amber stale readback. An unresolved write keeps its red diagnostic and shows the age status in text. Unavailable values cannot show a match. The device value is what the controller reports from RAM. A storage fault is shown separately.
