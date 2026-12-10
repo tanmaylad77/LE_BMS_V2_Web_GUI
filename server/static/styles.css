@@ -1009,7 +1009,8 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 .dashboard-charts .panel { align-content: start; }
 #currentChart, #limitChart { width: 100%; min-width: 0; display: block; }
 #currentChart { height: 260px; }
-#limitChart { height: 100%; min-height: 220px; }
+/* Keep the last rendered SVG viewBox from sizing the grid row on resize. */
+#limitChart { contain: size; height: 100%; min-height: 220px; }
 #currentStreamLabel { display: flex; align-items: center; gap: 10px; font-size: .85rem; }
 .limit-preview { display: grid; align-self: stretch; grid-template-rows: auto minmax(220px, 1fr) auto auto; margin: 0; border: 1px solid var(--line); padding: 12px; min-width: 0; }
 .limit-preview:has(#limitChart[hidden]) { grid-template-rows: none; align-content: start; }
