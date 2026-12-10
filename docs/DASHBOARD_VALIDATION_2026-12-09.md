@@ -267,3 +267,28 @@ test wrote controller settings. All 15 read-only integration checks passed,
 including matching served assets, unchanged geometry/protection, fresh cells
 and shunt, trusted SoC, 200/250 A limits, and the 100-record serial ring. Static
 deployment retained the existing backend process and serial connection.
+
+### Login visibility and static pack badge — 10 December 2026
+
+Revision `3cdf156` supersedes the preceding motion presentation. An isolated
+native Edge inspection launched in the operator's active Windows Remote Desktop
+session reported `prefers-reduced-motion: reduce`. Before this change, both
+dashboard and page animation names were `none`, explaining why the transitions
+were not visible in that session. The earlier native inspection ran outside the
+interactive session and did not reproduce that preference.
+
+The explicitly requested login fade now uses opacity alone for 1.5 seconds,
+including under reduced motion. Native samples in the active Windows session
+progressed from approximately 0 opacity through 0.46 at 706 ms to 1 at 1.5 s,
+with no transform. Tab slides remain suppressed under reduced motion; the
+no-preference check retained the existing tab animation. Windows preferences
+were not changed.
+
+Charging and discharging retain their larger coloured badges without an arrow
+or animation in either motion mode. The low and high hard cutoffs now occupy
+the left column, with their corresponding taper thresholds on the right.
+Native 1440/768/320 px checks confirmed the field order, read-only cutoffs,
+readbacks and absence of horizontal overflow or JavaScript errors. All 107
+frontend tests passed. All 15 read-only live checks passed after static
+deployment, with unchanged protection settings, geometry, operating limits,
+backend process and serial session. No controller settings were written.
