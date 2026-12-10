@@ -336,3 +336,51 @@ reported, verified both directions, rapid cancellation, zero vertical movement,
 no horizontal overflow during animation, green readbacks and the one-second
 login fade. All fifteen integration checks passed again. This static deployment
 retained the existing backend process and serial session.
+
+### Live SoC readback, directional bar and chart sizing — 10 December 2026
+
+Revision `de417b7` adds the **Currently: x%** box to State of Charge. It shows
+the reported BMS value, independently of the anchor input. Green requires a
+fresh, verified, trusted and resolved value. A known value becomes amber after
+the existing six-second live deadline, including when snapshots stop arriving.
+Untrusted, disconnected, pending and unresolved states cannot claim green
+confirmation. Anchor confirmation still requires the correlated RAM/NVS
+acknowledgement and a newer measurement; subsequent integration need not match
+the original anchor exactly. Settings numeric inputs use normal weight, boxed
+readbacks use medium weight, and large protection inputs retain modest emphasis.
+
+Revision `131799f` increases the Dashboard SoC track from 10 to 16 px. A clipped
+highlight crosses the filled portion every two seconds, left to right while
+charging and right to left while discharging. The fill continues to represent
+actual SoC. Idle, stale, untrusted and disconnected states stop the animation;
+telemetry updates do not restart it. The Pack badge remains static. Following
+the user's Remote Desktop preference, the bar animates even when that session
+reports reduced motion. Motion is confined to the `.soc-fill::after` animation;
+setting that animation to `none` disables it without changing the fill or SoC
+readback. A full revert of `131799f` after the temperature-tile change needs
+the subsequent script version and temperature tests retained during resolution.
+
+All 298 host tests and 113 frontend tests passed, with nine Windows-specific
+host skips. Native Windows Edge inspection in the active Remote Desktop session
+confirmed the green live SoC box, light/dark styling and 1440/768/320 px layouts
+without horizontal overflow or JavaScript errors. Browser-only fixtures verified
+timer-driven expiry, untrusted/paused/disconnected states and an unsubmitted
+anchor draft. Native animation samples verified both bar directions, unchanged
+animation identity across telemetry renders, stopped states and accurate 0/100%
+fills. These fixtures did not change hardware current, trust or SoC.
+
+Native resizing exposed SVG intrinsic-height feedback in the protection graph:
+returning from 320 to 1440 px left the graph 545 px high. Revision `dd2f985`
+adds size containment so the grid controls the graph. Repeated width changes
+now restore its 220 px desktop height (280 px on stacked narrow layouts), with
+no overflow. Native mouse, keyboard and 320 px touch regression checks passed:
+120 A at 3.410 V, 124 A at 3.401 V and 190 A at 3.160 V respectively. Read retained
+drafts, Review kept Set disabled during operation, and Discard restored BMS
+values. No test submitted a controller setting write.
+
+All fifteen read-only live integration checks passed after static deployment.
+Served assets matched, the same backend process and serial session remained
+active, and geometry, protection revision 9, direction and 200/250 A operating
+limits were unchanged. SoC remained trusted, cells and the selected shunt stayed
+fresh, and the serial history remained bounded to 100 records. No firmware
+change or backend restart was required. Raw evidence remains privately on the Mac.
