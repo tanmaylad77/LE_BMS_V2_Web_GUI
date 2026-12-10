@@ -341,6 +341,7 @@ test('logout releases old busy flags and queues', () => {
 
 function bindings(view) {
   view.context.setInterval = () => 1;
+  view.context.ResizeObserver = class { constructor(callback) { this.callback=callback; } observe(el) { el.resize=this.callback; } };
   vm.runInContext('applyTheme = () => {}; setupPageNavigation = () => {}; setupHeatmapInteraction = () => {}', view.context);
 }
 
@@ -2050,4 +2051,70 @@ test('Pack average uses certified measured channels and expires retained TEMP ar
     data.connection.connected=true; data.profile.features.protection=null; view.run(data);
     assert.equal(tile.textContent,'Unavailable'); // Older unconditional placeholder summaries cannot certify an array.
   }
+});
+
+test('Debug reader keeps wrapped rows through full rollover, resize and tab changes, then resumes live', async () => {
+  const view = dashboard(), data = snapshot();
+  bindings(view);
+  view.context.fetch = async () => { throw new Error('offline'); };
+  await vm.runInContext('boot()', view.context);
+  const box = view.elements.get('rawLog');
+  // Model a scroll viewport with wrapped rows and browser scrollTop clamping.
+  let rowHeight = 20, top = 0;
+  box.clientHeight = 100;
+  Object.defineProperties(box, {
+    scrollHeight: {get: () => box.children.length * rowHeight},
+    scrollTop: {get: () => top, set(y) { top = Math.max(0, Math.min(y, box.scrollHeight - box.clientHeight)); }},
+  });
+  const append = box.appendChild.bind(box);
+  box.appendChild = row => {
+    Object.defineProperties(row, {
+      offsetTop: {get: () => box.children.indexOf(row) * rowHeight},
+      offsetHeight: {get: () => rowHeight},
+    });
+    append(row);
+  };
+  const feed = last => {
+    data.raw_log = Array.from({length:100}, (_, i) => ({
+      seq:last-99+i, at:'2026-12-10T00:00:00Z', direction:'rx', line:'record '+(last-99+i),
+    }));
+    view.run(data);
+  };
+  view.run(data, 'state.activePage="debug"');
+  feed(100);
+  assert.equal(box.scrollTop,1900);
+  // A batch arrives before the browser dispatches its scroll event.
+  box.scrollTop = 207;
+  const frozen = box.children.slice();
+  feed(150); box.handlers.scroll();
+  feed(230);
+  assert.ok(frozen.every((row,i) => row === box.children[i]));
+  assert.equal(box.scrollTop,207);
+
+  view.run(data,'state.activePage="settings"');
+  feed(450);
+  rowHeight = 30;
+  view.run(data,'state.activePage="debug"; renderLog(state.latest.raw_log,true)');
+  assert.equal(box.scrollTop,307);
+  rowHeight = 25; box.resize();
+  assert.equal(box.scrollTop,257);
+  assert.ok(frozen.every((row,i) => row === box.children[i]));
+
+  view.elements.get('jumpToLatest').handlers.click();
+  assert.equal(box.children.length,100);
+  assert.match(box.children[0].innerHTML,/record 351</);
+  assert.match(box.children[99].innerHTML,/record 450</);
+  assert.equal(box.scrollTop,2400);
+  box.scrollTop = 125; box.handlers.scroll(); feed(600);
+  assert.match(box.children[99].innerHTML,/record 450</);
+  box.scrollTop = box.scrollHeight; box.handlers.scroll();
+  assert.match(box.children[99].innerHTML,/record 600</);
+  feed(601); assert.match(box.children[99].innerHTML,/record 601</);
+  assert.equal(box.scrollTop,2400);
+
+  box.scrollTop = 20; box.handlers.scroll(); feed(700);
+  view.elements.get('clearLog').handlers.click();
+  assert.equal(box.children.length,0);
+  feed(701);
+  assert.equal(box.children.length,1); assert.match(box.children[0].innerHTML,/record 701</);
 });

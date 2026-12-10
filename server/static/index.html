@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=36" />
+    <link rel="stylesheet" href="/static/styles.css?v=37" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -329,9 +329,12 @@
           <section class="panel raw-panel">
             <div class="panel-head">
               <h2>Serial Log</h2>
-              <button id="clearLog" type="button" class="secondary">Clear</button>
+              <div class="log-actions">
+                <button id="jumpToLatest" type="button" aria-controls="rawLog">Jump to latest</button>
+                <button id="clearLog" type="button" class="secondary">Clear</button>
+              </div>
             </div>
-            <div id="rawLog" class="raw-log"></div>
+            <div id="rawLog" class="raw-log" role="region" aria-label="Serial log entries" tabindex="0"></div>
             <form id="commandForm" class="command-form">
               <label>Serial command<input id="commandInput" placeholder="GET+CAPA" autocomplete="off" /></label>
               <button type="submit">Send</button>
@@ -407,6 +410,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=46"></script>
+    <script src="/static/app.js?v=47"></script>
   </body>
 </html>

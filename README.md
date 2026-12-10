@@ -14,6 +14,8 @@ The Dashboard cell voltage chart spans 2.9–3.7 V in 0.1 V steps. An arrow at e
 
 The Dashboard shunt plot uses a fixed −300 to +300 A scale. Each fresh stream report briefly highlights the live channels, including equal-valued readings. Reduced-motion preferences suppress the pulse. A cap marks each measured value, dashed marks indicate held readings, and **n/a** identifies unavailable channels. Values beyond the scale retain their numeric labels at the chart edge.
 
+In **Debug → Serial Log**, scroll up to pause following new entries. **Jump to latest** or scrolling to the bottom resumes following. The paused pane keeps its visible history of up to 100 records while the live buffer continues to collect the newest 100.
+
 ## How the dashboard connects
 
 The Windows desktop app opens an Edge window onto the local dashboard. One

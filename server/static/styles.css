@@ -698,7 +698,10 @@ body.light .heat-tooltip {
   word-break: break-word;
 }
 
+.log-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .raw-log {
+  position: relative;
+  overflow-anchor: none;
   height: min(45vh, 480px);
   overflow: auto;
   border: 1px solid var(--line);

@@ -6,7 +6,7 @@ const state = {
   latest: null, snapshotClock: null,
   currentHold: null, currentPlotReceipts: null,
   settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), packChecks: {}, socConfirmedAt: null, operationPending: null,
-  logKeys: [],
+  logKeys: [], logAnchor: null, logScrollTop: 0,
   heatmapHover: null,
   lastTempUpdatedAt: null, packTemperatureSample: null,
   tempFlashAt: new Map(),
@@ -403,6 +403,8 @@ function clearAccount(message = "") {
   state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
   for (const id of ["cellCapacityInput", "parallelInput", "capacityInput", "shuntDirection", "socInput"]) $(id).value = "";
   state.logKeys = [];
+  state.logAnchor = null;
+  state.logScrollTop = 0;
   state.logBaseline = [];
   state.portEdited = false;
   $("manualPort").value = "";
@@ -608,7 +610,7 @@ function setupPageNavigation() {
         {opacity: .6, transform: `translateX(${offset}px)`},
         {opacity: 1, transform: "none"},
       ], {duration: 160, easing: "ease-out"});
-      if (page === "debug" && state.latest) renderLog(state.latest.raw_log || []);
+      if (page === "debug" && state.latest) renderLog(state.latest.raw_log || [], true);
       redrawPageCharts();
     });
   }
@@ -1196,14 +1198,55 @@ function tailOverlap(previous, incoming) {
   return 0;
 }
 
-function renderLog(log) {
+// While paused the DOM keeps its bounded snapshot. Anchor a visible row so
+// wrapped lines above it can change height when the pane is resized.
+function rememberLogPosition() {
+  const box = $("rawLog");
+  if (state.activePage !== "debug" || !box.clientHeight || box.scrollTop === state.logScrollTop) return;
+  state.logScrollTop = box.scrollTop;
+  state.logAnchor = null;
+  if (box.scrollHeight - box.clientHeight - box.scrollTop <= 2) return;
+  for (const row of box.children) {
+    if (row.offsetTop + row.offsetHeight > box.scrollTop) {
+      state.logAnchor = {row, offset: box.scrollTop - row.offsetTop};
+      break;
+    }
+  }
+}
+
+function restoreLogPosition() {
+  const box = $("rawLog");
+  if (state.activePage !== "debug" || !box.clientHeight) return;
+  const anchor = state.logAnchor;
+  if (!anchor) {
+    box.scrollTop = box.scrollHeight;
+  } else {
+    box.scrollTop = anchor.row.offsetTop + Math.min(anchor.offset, anchor.row.offsetHeight - 1);
+  }
+  state.logScrollTop = box.scrollTop;
+}
+
+function jumpToLatest() {
+  state.logAnchor = null;
+  renderLog(state.latest?.raw_log || [], true);
+}
+
+function renderLog(log, reopening = false) {
   if (state.activePage !== "debug") return;
+  if (!reopening && !state.logAnchor) rememberLogPosition();
+  if (state.logAnchor) {
+    if (reopening) restoreLogPosition();
+    return;
+  }
   const latest = log.slice(-SERIAL_LOG_LIMIT);
   const keys = latest.map(logKey);
   const cleared = tailOverlap(state.logBaseline, keys);
   const visible = keys.slice(cleared);
   const kept = tailOverlap(state.logKeys, visible);
-  if (kept === visible.length && kept === state.logKeys.length) return;
+  if (kept === visible.length && kept === state.logKeys.length) {
+    if (reopening) restoreLogPosition();
+    return;
+  }
   const container = $("rawLog");
   for (let i = kept; i < state.logKeys.length; i++) container.removeChild(container.firstElementChild);
   for (const row of latest.slice(cleared + kept)) {
@@ -1215,7 +1258,7 @@ function renderLog(log) {
     container.appendChild(div);
   }
   state.logKeys = visible;
-  container.scrollTop = container.scrollHeight;
+  restoreLogPosition();
 }
 
 function escapeHtml(text) {
@@ -1226,7 +1269,7 @@ function escapeHtml(text) {
 
 function clearLogView() {
   state.logBaseline = (state.latest?.raw_log || []).slice(-SERIAL_LOG_LIMIT).map(logKey);
-  renderLog(state.latest?.raw_log || []);
+  jumpToLatest();
 }
 
 function selectedPort() {
@@ -2600,6 +2643,14 @@ async function boot() {
   $("disconnect").addEventListener("click", async () => {
     await changeSerialConnection("disconnect");
   });
+  const logBox = $("rawLog");
+  logBox.addEventListener("scroll", () => {
+    const paused = !!state.logAnchor;
+    rememberLogPosition();
+    if (paused && !state.logAnchor) jumpToLatest();
+  }, {passive:true});
+  new ResizeObserver(restoreLogPosition).observe(logBox);
+  $("jumpToLatest").addEventListener("click", jumpToLatest);
   $("clearLog").addEventListener("click", clearLogView);
   $("portSelect").addEventListener("change", () => { state.portEdited = true; $("manualPort").value = ""; });
   $("manualPort").addEventListener("input", () => { state.portEdited = true; });
