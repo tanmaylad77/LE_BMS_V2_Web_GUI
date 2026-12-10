@@ -193,3 +193,32 @@ The static update passed all 12 read-only checks across 25 snapshots in
 All 16 cells and the selected shunt stayed fresh. CAN error counts held steady,
 and anonymous state access returned 401. The tests issued no settings writes
 or operating-permission changes.
+
+## 10 December 2026 — 24P capacity, cutoff readbacks and serial history
+
+GUI `d6c4efa` passed 294 macOS host tests with nine Windows-only skips and all
+105 frontend tests. Native Windows Edge showed Courier New digits and Bahnschrift
+headings. The 1440 px light and dark layouts and the 320 px layout fit without
+horizontal overflow or JavaScript errors.
+
+The low and high hard cutoffs showed 3.000 V and 3.550 V with green matching
+readbacks. Keyboard input could not change either field. With operation enabled,
+MASTER ENABLE showed green **ENABLED** and the red hint “To alter settings first
+disable here”. A browser-only disabled-state check showed red **DISABLED** and
+green “Edit settings below”. A 314 Ah × 24 draft previewed 7,536 Ah beside the
+physical 6P readback. The older-capability check retained the 2,000 Ah ceiling.
+Mouse, keyboard and touch edits worked on the graph. Read preserved edits,
+Review kept Set disabled while operation was enabled, and Discard restored the
+device readings. These browser checks issued no settings writes.
+
+The live backend retained 100 serial records. A 1,000-record browser fixture
+also retained 100, including distinct receipts with identical timestamps and
+text. Rollover reused surviving rows, identical updates reused every row, and
+hidden Debug produced no log DOM updates. Clear left zero rows until the next
+receipt appeared once.
+
+After verifying application and NVS backups, the deployment flashed Central
+`6590daa` and restarted the GUI backend once. All 15 final checks passed. The
+controller retained 16S6P at 1,884 Ah and protection revision 9 with a 130 A
+charge taper. SoC was restored to 80.09% and operating limits to 200 A charge
+and 250 A discharge. The 65-second observation recorded no CAN transmit errors.
