@@ -229,3 +229,41 @@ Dashboard readings, Settings inputs and chart labels again use the shared
 Bahnschrift font stack. The Debug serial log uses its original Consolas-first
 monospace stack. All 105 frontend tests passed, including cutoff readbacks, master
 status, capacity negotiation, curve editing and log rollover.
+
+### Compact settings, pack status and page motion — 10 December 2026
+
+The four cell-voltage input/readback groups use a two-by-two grid. Native
+Windows Edge verified that layout at 1440, 1024 and 768 px, and a single column
+at 320 px. At 1440 px the Protection panel shrank from 721 to 499 px (31%).
+The graph stretches beside the form on desktop and has a bounded 280 px height
+when stacked. All four widths retained the locked hard cutoffs and four graph
+handles, with no horizontal overflow or JavaScript errors.
+
+The Pack status badge uses larger high-contrast text. Native Windows measured
+23.92 px type and approximately 7:1 contrast for the tested charging/discharging
+states in light and dark themes. Its small arrow moves down for charging and
+up for discharging. Browser-only fixtures verified that idle, stale and
+disconnected states stop the animation. These fixtures did not operate the pack.
+
+Login reveals the dashboard with a 220 ms fade. Tab changes use a 160 ms fade
+and 5 px vertical slide. Native animation events confirmed both effects and
+that telemetry renders do not replay them. Reduced-motion preferences suppress
+the arrow and both transitions. Logout clears telemetry and hides the dashboard
+without waiting for an exit animation. The arrow (`48df99c`) and page transitions
+(`13309bd`) have separate rollback commits; both reverse patches apply cleanly
+with the subsequent graph fix present.
+
+Native inspection found that the Unsent prefix could wrap and resize the chart
+during a drag. Fix `f96a4d5` captures the gesture's coordinate transform and axis
+dimensions at pointer-down. This prevents reflow from changing the draft's
+amperes or millivolts mid-gesture. A regression test also checks that the next
+gesture uses the new dimensions. All 107 frontend tests passed.
+
+After deployment, native mouse input produced exactly 120 A at 3.410 V,
+keyboard input produced 124 A at 3.401 V, and 320 px touch input produced
+190 A at 3.160 V. Read retained the draft, Review kept Set disabled while
+operation was enabled, and Discard restored the current readings. No browser
+test wrote controller settings. All 15 read-only integration checks passed,
+including matching served assets, unchanged geometry/protection, fresh cells
+and shunt, trusted SoC, 200/250 A limits, and the 100-record serial ring. Static
+deployment retained the existing backend process and serial connection.

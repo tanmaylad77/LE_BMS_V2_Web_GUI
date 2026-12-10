@@ -105,7 +105,7 @@ SET+PRMS=<profile>:<expected revision>:<all editable settings in schema order>
 SET+SDIR=<0 normal or 1 reversed>
 SET+PCFG=<cellAh>:16:<parallel>
 SET+RTCT=<UTC Unix seconds>
-SET+CAPA=<1..2000>
+SET+CAPA=<1..10000 with pack_capacity_10000, otherwise 1..2000>
 SET+PSOC=<0..10000>
 ```
 

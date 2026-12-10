@@ -1642,6 +1642,14 @@ test('graph drag keeps its scale when unsent readbacks resize the preview', ()=>
   svg.handlers.pointerup(event('csam',pos(3410),y(140)));
   assert.equal(view.elements.get('limitCSAM').value,'140');
   assert.equal(view.elements.get('limitSHCV').value,'3.410');
+  // The next gesture starts with the resized geometry, not the previous basis.
+  const resizedEvent=(mv,amps)=>({...event('csam'),
+    clientX:(38+(mv-2900)/800*400)*2+31,
+    clientY:(370-amps/300*326)*2+50});
+  svg.handlers.pointerdown(resizedEvent(3410,140));
+  svg.handlers.pointerup(resizedEvent(3420,130));
+  assert.equal(view.elements.get('limitCSAM').value,'130');
+  assert.equal(view.elements.get('limitSHCV').value,'3.420');
 });
 
 test('limit handles follow typed edits, keyboard steps and wire bounds; read-only and invalid graphs have no handles', ()=>{
