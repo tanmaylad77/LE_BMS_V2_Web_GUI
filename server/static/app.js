@@ -226,6 +226,13 @@ function sourceStatus(snapshot, now = snapshotNow(snapshot)) {
     snapshot.telemetry?.SOUR && typeof snapshot.telemetry.SOUR === "object" ? snapshot.telemetry.SOUR : null;
 }
 
+function masterPermission(snapshot) {
+  const operation = snapshot?.derived?.operation;
+  const live = snapshot?.connection?.connected === true && snapshot.connection.verified === true &&
+    !snapshot.connection.disconnecting && snapshot.command_control?.verified !== false;
+  return live && snapshotNow(snapshot) < Date.parse(operation?.valid_until) ? operation.permission : null;
+}
+
 function renderProfile(snapshot) {
   const features = controllerFeatures(snapshot);
   const raw = features.current_source === "legacy_raw_host";
@@ -254,8 +261,10 @@ function renderProfile(snapshot) {
   $("svalChip").style.color = color;
   $("PSOC_RING").textContent = formatValue(percent, "%");
   $("socRing").style.setProperty("--soc-fill", `${percent ?? 0}%`);
-  const limitStatus = fault === true ? "Settings fault · Charge and discharge inhibited" :
+  const permission = masterPermission(snapshot);
+  const limitStatus = fault === true ? "Settings fault" :
     !source ? "Controller status unavailable" : source.settings_fault !== false ? "Settings status unavailable" :
+    features.operation ? (permission === 0 ? "Master enable is off" : permission === 1 ? "" : "Master status unavailable") :
     !source.commissioned ? "Charge and discharge inhibited" : "";
   $("sourceStatus").hidden = !features.source_status || !limitStatus;
   $("sourceStatus").textContent = limitStatus;
@@ -302,7 +311,7 @@ function renderMasterEnable(snapshot) {
     !snapshot.connection.disconnecting && snapshot.command_control?.verified !== false;
   const operation = snapshot?.derived?.operation;
   const now = snapshotNow(snapshot);
-  const permission = live && now < Date.parse(operation?.valid_until) ? operation.permission : null;
+  const permission = masterPermission(snapshot);
   const button = $("operationToggle");
   const enable = permission === 0;
   const authorized = state.auth?.authenticated && ["operator", "admin"].includes(state.auth.role) &&
@@ -531,7 +540,6 @@ function render(snapshot) {
   const telemetry = snapshot.telemetry || {};
   const connection = snapshot.connection || {};
   const derived = snapshot.derived || {};
-  const updatedAt = snapshot.updated_at || {};
   state.bnode.disconnecting = connection.disconnecting === true || state.connectionBusy && state.bnode.disconnecting;
 
   const badge = $("connectionBadge");
@@ -555,7 +563,7 @@ function render(snapshot) {
   renderRtc(snapshot);
   renderCurrent(snapshot);
   $("currentDebug").textContent = telemetry.CDBG ? JSON.stringify(telemetry.CDBG, null, 2) : "No diagnostic data";
-  renderCharts(telemetry, derived.cells || [], updatedAt);
+  renderCharts(snapshot);
   renderLog(snapshot.raw_log || []);
   $("writeStatus").textContent = state.recovery.error || (connection.connected && snapshot.command_control?.verified === false ? "Unverified controller · Read-only access" : state.auth?.role === "viewer" ? "Read-only access" : !connection.connected ? "Disconnected" : snapshot.command_control?.writes_paused ? "Writes paused. Review settings to resume." : "");
   applyPermissions();
@@ -566,7 +574,7 @@ function redrawPageCharts() {
   if (!snapshot) return;
   if (state.activePage === "settings") renderProtection(snapshot);
   if (state.activePage === "dashboard" || state.activePage === "temperature") {
-    renderCharts(snapshot.telemetry || {}, snapshot.derived?.cells || [], snapshot.updated_at || {});
+    renderCharts(snapshot);
     if (state.activePage === "dashboard") renderCurrent(snapshot);
   }
 }
@@ -671,12 +679,20 @@ const cellVoltageChart = {
   xLabel: "Cell Number", yLabel: "Voltage", flashAt: state.voltageFlashAt,
 };
 
-function renderCharts(telemetry, cells, updatedAt = {}) {
+function liveVoltageCells(snapshot) {
+  const now = snapshotNow(snapshot);
+  if (snapshot.connection?.verified !== true || !displayReceipt(snapshot, "VCEL", now)) return [];
+  if (Object.hasOwn(snapshot.telemetry || {}, "VFRESH") && !displayReceipt(snapshot, "VFRESH", now)) return [];
+  return snapshot.derived?.cells || [];
+}
+
+function renderVoltageChart(snapshot) {
+  const cells = liveVoltageCells(snapshot);
+  const updatedAt = snapshot.updated_at || {};
   const cellValues = cells.map((cell) => cell.stale ? null : cell.millivolts);
   markVoltageFreshness(updatedAt.VCEL, cellValues);
   renderAgeChip("voltageAge", updatedAt.VCEL);
   if (!cells.some(cell => !cell.stale && Number.isInteger(cell.millivolts) && cell.millivolts >= 500 && cell.millivolts <= 5000)) $("voltageAge").textContent = "No valid cells";
-  renderAgeChip("tempAge", updatedAt.TEMP);
 
   const readings = Array.from({length: cellVoltageChart.count}, (_, i) => {
     const value = cellVoltageChart.transform(cellValues[i]);
@@ -691,10 +707,15 @@ function renderCharts(telemetry, cells, updatedAt = {}) {
   $("cellVoltageOverflow").textContent = outside.length ? "Outside scale · " + outside.join(" · ") : "";
   drawBarChart($("voltageChart"), cellValues, cellVoltageChart);
 
-  const temps = normalizeTemperatureSeries(telemetry.TEMP || []);
-  markHeatmapFreshness(updatedAt.TEMP, temps);
-  drawHeatmap($("tempHeatmap"), temps, state.heatmapHover);
   renderCellExtremes(cells);
+}
+
+function renderCharts(snapshot) {
+  renderVoltageChart(snapshot);
+  const temps = normalizeTemperatureSeries(snapshot.telemetry?.TEMP || []);
+  renderAgeChip("tempAge", snapshot.updated_at?.TEMP);
+  markHeatmapFreshness(snapshot.updated_at?.TEMP, temps);
+  drawHeatmap($("tempHeatmap"), temps, state.heatmapHover);
 }
 
 function renderCellExtremes(cells) {
@@ -744,7 +765,7 @@ function schedulePulseRedraw() {
     if (!state.latest) return;
     const telemetry = state.latest.telemetry || {};
     drawHeatmap($("tempHeatmap"), normalizeTemperatureSeries(telemetry.TEMP || []), state.heatmapHover);
-    drawBarChart($("voltageChart"), (state.latest.derived?.cells || []).map(cell => cell.stale ? null : cell.millivolts), cellVoltageChart);
+    drawBarChart($("voltageChart"), liveVoltageCells(state.latest).map(cell => cell.stale ? null : cell.millivolts), cellVoltageChart);
     if (hasActivePulse()) {
       state.pulseFrame = requestAnimationFrame(tick);
     }
@@ -1298,8 +1319,7 @@ function applyTheme() {
 
 function refreshAgeChips() {
   const updatedAt = state.latest?.updated_at || {};
-  renderAgeChip("voltageAge", updatedAt.VCEL);
-  if (state.latest && !(state.latest.derived?.cells || []).some(cell => !cell.stale)) $("voltageAge").textContent = "No valid cells";
+  if (state.latest) renderVoltageChart(state.latest);
   renderAgeChip("tempAge", updatedAt.TEMP);
   if (state.latest) { renderProfile(state.latest); renderCurrent(state.latest); renderPackSettings(state.latest); renderProtection(state.latest); }
   if (state.latest) renderBNode(state.latest.derived?.b_node || {}, state.latest);

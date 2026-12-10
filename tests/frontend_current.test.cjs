@@ -161,6 +161,7 @@ test('missing or future receipt timestamps do not imply fresh readings', () => {
 
 test('cell detail identifiers and voltages match the fresh chart extrema from C1 through C16', () => {
   const view = dashboard(), data = snapshot();
+  data.connection.verified = true; data.updated_at.VCEL = new Date().toISOString();
   data.derived.cells = Array.from({length:16}, (_, i) => ({index:i+1, millivolts:3330, stale:false}));
   data.derived.cells[0].millivolts = 3324;
   data.derived.cells[15].millivolts = 3337;
@@ -1567,6 +1568,7 @@ test('master button sends only the displayed eligible operation on an explicit c
 
 test('cell voltage plot draws nine fixed volt ticks, marks clipped readings and preserves their millivolt precision', () => {
   const view=dashboard(), data=snapshot();
+  data.connection.verified = true; data.updated_at.VCEL = new Date().toISOString();
   data.derived.cells=[2801,3303,3759,3900].map((millivolts,i)=>({index:i+1, millivolts, stale:i===3}));
   view.run(data);
   const canvas=view.elements.get('voltageChart'), overflow=view.elements.get('cellVoltageOverflow');
@@ -2179,4 +2181,56 @@ test('queued capture and clock writes retain the displayed target across browser
   await pending;
   assert.deepEqual(bodies.map(x => x.controller_context), ['reviewed-controller','reviewed-controller']);
   assert.equal(vm.runInContext("commandBody('set+psoc=1234').controller_context",view.context),'replacement-controller');
+});
+
+test('master status and each directional limit follow their own controller readbacks', () => {
+  const view = dashboard(), data = v1Snapshot();
+  const now = Date.parse(data.updated_at.SOUR), advance = clock(view, now);
+  data.profile.features.operation = true;
+  data.derived.operation = {permission:1, valid_until:new Date(now + 6000).toISOString()};
+  Object.assign(data.telemetry, {CCLA:0, DCLA:250, VLCK:true});
+  for (const key of ['CCLA','DCLA','VLCK']) data.updated_at[key] = data.updated_at.SOUR;
+  const text = id => view.elements.get(id).textContent;
+  view.run(data);
+  assert.equal(text('operationPermission'), 'ENABLED');
+  assert.equal(view.elements.get('sourceStatus').hidden, true);
+  assert.equal(text('VLCK'), 'SET');
+  assert.equal(text('CCLA'), '0.00 A'); assert.equal(text('DCLA'), '250 A');
+  data.telemetry.SOUR.commissioned = false;
+  data.derived.operation.permission = null; // Conflicting source/permission reports.
+  view.run(data);
+  assert.equal(text('sourceStatus'), 'Master status unavailable');
+  data.derived.operation.permission = 0;
+  Object.assign(data.telemetry.SOUR, {oready:true, oreason:'ready'});
+  data.telemetry.DCLA = 0;
+  view.run(data);
+  assert.equal(text('sourceStatus'), 'Master enable is off');
+  assert.equal(text('operationPermission'), 'DISABLED');
+  assert.equal(text('CCLA'), '0.00 A'); assert.equal(text('DCLA'), '0.00 A');
+  data.updated_at.DCLA = new Date(now - 5000).toISOString();
+  advance(1200); view.run(data, 'refreshAgeChips()');
+  assert.equal(text('DCLA'), 'Unavailable'); assert.equal(text('CCLA'), '0.00 A');
+});
+
+test('cell extrema and chart stop showing expired measurements without another snapshot', () => {
+  const view = dashboard(), data = v1Snapshot();
+  const now = Date.parse(data.updated_at.SOUR), advance = clock(view, now);
+  const text = id => view.elements.get(id).textContent;
+  data.updated_at.VCEL = new Date(now).toISOString();
+  data.updated_at.VFRESH = new Date(now - 1500).toISOString();
+  data.telemetry.VFRESH = Array(16).fill(true);
+  data.derived.cells = Array.from({length:16}, (_, i) => ({index:i+1, millivolts:3351+i, stale:false}));
+  data.derived.cells[15].millivolts = 3470;
+  view.run(data);
+  assert.equal(text('VCLV'), '3.351 V'); assert.equal(text('VCHV'), '3.470 V');
+  advance(1501); view.run(data, 'refreshAgeChips()');
+  assert.equal(text('VCLV'), 'Unavailable'); assert.equal(text('VCHN'), '--');
+  assert.match(view.elements.get('voltageChart').attributes['aria-label'], /C16: Unavailable/);
+  data.updated_at.VFRESH = new Date(now + 1501).toISOString();
+  view.run(data); assert.equal(text('VCHN'), 'C16');
+  advance(1500); view.run(data, 'redrawPageCharts()');
+  assert.equal(text('VCHV'), 'Unavailable');
+  data.updated_at.VCEL = data.updated_at.VFRESH = new Date(now + 3001).toISOString();
+  data.connection.last_connected_at = new Date(now + 3002).toISOString();
+  view.run(data); assert.equal(text('VCLV'), 'Unavailable');
 });
