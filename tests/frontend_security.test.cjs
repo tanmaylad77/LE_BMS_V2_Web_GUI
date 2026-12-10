@@ -58,13 +58,14 @@ test('logout clears telemetry and cancels queued requests before execution', asy
   const view = dashboard();
   const privateValue = {textContent:'private battery data'};
   view.privateText.push(privateValue);
-  view.run('state.bnode.enabled=true; state.latest={telemetry:{CAPA:280}}; state.viewLog=["private"]; state.rtc.pending={}; state.results=[{id:"old"}]');
+  view.run('state.bnode.enabled=true; state.latest={telemetry:{CAPA:280}}; state.logKeys=["private"]; state.rtc.pending={}; state.results=[{id:"old"}]');
   const queued = view.run('enqueueBNodeRequest("/api/command", {command:"SET+CAPA=280"})');
   view.run('clearAccount("Session expired")');
   assert.equal(await queued, null);
   assert.equal(view.calls.length, 0);
   assert.equal(view.run('state.latest'), null);
   assert.equal(privateValue.textContent, '');
+  assert.equal(view.run('state.logKeys.length + state.logBaseline.length'), 0);
   assert.equal(view.elements.get('dashboardApp').hidden, true);
   assert.equal(view.elements.get('loginPanel').hidden, false);
 });

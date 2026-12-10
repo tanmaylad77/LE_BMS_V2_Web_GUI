@@ -6,7 +6,7 @@ const state = {
   latest: null, snapshotClock: null,
   currentHold: null, currentPlotReceipts: null,
   settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), geometryUnverified: false, operationPending: null,
-  viewLog: null,
+  logKeys: [],
   heatmapHover: null,
   lastTempUpdatedAt: null,
   tempFlashAt: new Map(),
@@ -310,7 +310,12 @@ function renderMasterEnable(snapshot) {
   const authorized = state.auth?.authenticated && ["operator", "admin"].includes(state.auth.role) &&
     live && state.bnode.enabled && controllerFeatures(snapshot).operation === true &&
     snapshot.command_control?.capabilities?.includes("txn_oper");
-  $("operationPermission").textContent = permission === 1 ? "ENABLED" : enable ? "DISABLED" : "Unavailable";
+  const known = !state.operationPending && (permission === 1 || enable);
+  const status = $("operationPermission"), hint = $("operationHint");
+  status.textContent = state.operationPending || (permission === 1 ? "ENABLED" : enable ? "DISABLED" : "Unavailable");
+  status.style.color = !known ? "var(--muted)" : enable ? "var(--bad)" : "var(--good)";
+  hint.textContent = !known ? "" : enable ? "Edit settings below" : "To alter settings first disable here";
+  hint.style.color = !known ? "var(--muted)" : enable ? "var(--good)" : "var(--bad)";
   button.textContent = state.operationPending || (enable ? "Enable Operation" : "Disable Operation");
   button.dataset.commandValue = enable ? "1" : "0";
   button.disabled = !authorized || state.configBusy || (enable &&
@@ -389,7 +394,7 @@ function clearAccount(message = "") {
   state.operationPending = null;
   state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
   for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
-  state.viewLog = null;
+  state.logKeys = [];
   state.logBaseline = [];
   state.portEdited = false;
   $("manualPort").value = "";
@@ -509,6 +514,7 @@ async function refreshPorts() {
 function render(snapshot) {
   const streamRevision = state.snapshotStreams.get(snapshot);
   if (streamRevision !== undefined && streamRevision < state.streamRevision) return;
+  if (snapshot.raw_log?.length > SERIAL_LOG_LIMIT) snapshot.raw_log = snapshot.raw_log.slice(-SERIAL_LOG_LIMIT);
   state.latest = snapshot;
   snapshotNow(snapshot);
   renderProfile(snapshot);
@@ -587,6 +593,7 @@ function setupPageNavigation() {
       for (const pageEl of document.querySelectorAll(".page")) {
         pageEl.classList.toggle("active", pageEl.id === `page-${page}`);
       }
+      if (page === "debug" && state.latest) renderLog(state.latest.raw_log || []);
       redrawPageCharts();
     });
   }
@@ -708,6 +715,7 @@ function drawBarChart(canvas, values, options) {
   resizeCanvasToDisplaySize(canvas);
   const ctx = canvas.getContext("2d");
   const fontFamily = css("--ui-font");
+  const numericFont = css("--numeric-font");
   const width = canvas.width;
   const height = canvas.height;
   const pad = { left: 62, right: 14, top: 26, bottom: 50 };
@@ -725,7 +733,7 @@ function drawBarChart(canvas, values, options) {
   ctx.strokeStyle = css("--chart-grid");
   ctx.fillStyle = css("--muted");
   ctx.lineWidth = 1;
-  ctx.font = `13px ${fontFamily}`;
+  ctx.font = `13px ${numericFont}`;
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
 
@@ -767,7 +775,7 @@ function drawBarChart(canvas, values, options) {
       ctx.fillRect(x - 2, Math.min(y, baseY) - 2, barW + 4, Math.max(5, Math.abs(baseY - y) + 4));
     }
     ctx.fillStyle = css(held ? "--muted" : "--chart-blue");
-    ctx.font = `12px ${fontFamily}`;
+    ctx.font = `12px ${numericFont}`;
     if (value < min || value > max) {
       const tip = value < min ? baseY + 4 : y - 4;
       const stem = value < min ? tip - 7 : tip + 7;
@@ -783,6 +791,7 @@ function drawBarChart(canvas, values, options) {
     if (held) ctx.fillText("held", x + barW / 2, Math.min(y, baseY) - 32);
   }
 
+  ctx.font = `12px ${fontFamily}`;
   ctx.save();
   ctx.translate(6, pad.top + plotH / 2);
   ctx.rotate(-Math.PI / 2);
@@ -819,6 +828,7 @@ function drawHeatmap(canvas, temps, hover = null) {
   resizeCanvasToDisplaySize(canvas);
   const ctx = canvas.getContext("2d");
   const fontFamily = css("--ui-font");
+  const numericFont = css("--numeric-font");
   const width = canvas.width;
   const height = canvas.height;
   const { cols, rows, pad, sourceStride, plotW, plotH, cellW, cellH } = heatmapModel(canvas, temps);
@@ -845,7 +855,7 @@ function drawHeatmap(canvas, temps, hover = null) {
 
       if (cellW > 44 && cellH > 21) {
         ctx.fillStyle = reading.textColor;
-        ctx.font = `700 11px ${fontFamily}`;
+        ctx.font = `700 11px ${Number.isFinite(value) ? numericFont : fontFamily}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(reading.label, pad.left + stack * cellW + cellW / 2, pad.top + sensor * cellH + cellH / 2);
@@ -855,7 +865,7 @@ function drawHeatmap(canvas, temps, hover = null) {
 
   ctx.strokeStyle = css("--chart-grid");
   ctx.fillStyle = css("--muted");
-  ctx.font = `12px ${fontFamily}`;
+  ctx.font = `12px ${numericFont}`;
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
   for (let row = 0; row < rows; row += 1) {
@@ -869,6 +879,7 @@ function drawHeatmap(canvas, temps, hover = null) {
     ctx.fillText(String(col + 1), pad.left + col * cellW + cellW / 2, pad.top + plotH + 10);
   }
 
+  ctx.font = `12px ${fontFamily}`;
   ctx.save();
   ctx.translate(6, pad.top + plotH / 2);
   ctx.rotate(-Math.PI / 2);
@@ -963,7 +974,7 @@ function drawHeatmapHover(ctx, hover, model, temps, fontFamily) {
   ctx.strokeRect(insetX + 14, insetY + 16, 62, 62);
 
   ctx.fillStyle = reading.textColor;
-  ctx.font = `700 14px ${fontFamily}`;
+  ctx.font = `700 14px ${Number.isFinite(hover.value) ? css("--numeric-font") : fontFamily}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(reading.label, insetX + 45, insetY + 47);
@@ -1110,21 +1121,32 @@ function renderBNode(bnode, snapshot = state.latest || {}) {
   applyPermissions();
 }
 
-function renderLog(log) {
-  // Find the overlap with the cleared tail, including duplicate lines and ring rollover.
-  let start = 0;
-  if (state.logBaseline.length) {
-    const key = row => JSON.stringify(row);
-    const old = state.logBaseline.map(key);
-    const incoming = log.map(key);
-    for (let count = Math.min(old.length, incoming.length); count > 0; count -= 1) {
-      if (old.slice(-count).every((value, index) => value === incoming[index])) { start = count; break; }
-    }
+const SERIAL_LOG_LIMIT = 100;
+function logKey(row) {
+  // Sequence distinguishes identical wire messages with the same receipt timestamp.
+  if (Number.isSafeInteger(row.seq)) return row.at + "/" + row.seq;
+  return JSON.stringify([row.at, row.direction, row.level, row.line]);
+}
+
+function tailOverlap(previous, incoming) {
+  for (let count = Math.min(previous.length, incoming.length); count > 0; count--) {
+    const offset = previous.length - count;
+    if (incoming[0] === previous[offset] && incoming.slice(0, count).every((key, i) => key === previous[offset + i])) return count;
   }
-  const logToRender = state.viewLog || log.slice(start);
+  return 0;
+}
+
+function renderLog(log) {
+  if (state.activePage !== "debug") return;
+  const latest = log.slice(-SERIAL_LOG_LIMIT);
+  const keys = latest.map(logKey);
+  const cleared = tailOverlap(state.logBaseline, keys);
+  const visible = keys.slice(cleared);
+  const kept = tailOverlap(state.logKeys, visible);
+  if (kept === visible.length && kept === state.logKeys.length) return;
   const container = $("rawLog");
-  container.innerHTML = "";
-  for (const row of logToRender.slice(-170)) {
+  for (let i = kept; i < state.logKeys.length; i++) container.removeChild(container.firstElementChild);
+  for (const row of latest.slice(cleared + kept)) {
     const div = document.createElement("div");
     const direction = row.direction || "rx";
     const level = row.level === "error" ? "error" : direction;
@@ -1132,6 +1154,7 @@ function renderLog(log) {
     div.innerHTML = `<span>${formatTime(row.at)}</span><span class="${level}">${direction.toUpperCase()}</span><span>${escapeHtml(row.line)}</span>`;
     container.appendChild(div);
   }
+  state.logKeys = visible;
   container.scrollTop = container.scrollHeight;
 }
 
@@ -1142,8 +1165,7 @@ function escapeHtml(text) {
 }
 
 function clearLogView() {
-  state.logBaseline = [...(state.latest?.raw_log || [])];
-  state.viewLog = null;
+  state.logBaseline = (state.latest?.raw_log || []).slice(-SERIAL_LOG_LIMIT).map(logKey);
   renderLog(state.latest?.raw_log || []);
 }
 
@@ -1174,7 +1196,6 @@ function connectWebSocket() {
 
 function receiveSnapshot(snapshot) {
   state.streamRevision += 1;
-  state.viewLog = null;
   render(snapshot);
 }
 
@@ -1479,7 +1500,10 @@ function displayedCurrent(snapshot, now = snapshotNow(snapshot)) {
 function svgPart(parent, name, attributes, label) {
   const element = document.createElementNS("http://www.w3.org/2000/svg", name);
   for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
-  if (label !== undefined) element.textContent = label;
+  if (label !== undefined) {
+    element.textContent = label;
+    if (name === "text" && /^[-+]?\d/.test(label)) element.setAttribute("class", "numeric-label");
+  }
   parent.appendChild(element);
   return element;
 }
@@ -1597,8 +1621,10 @@ function protectionKeys(profile) {
   return Object.keys(limitFields).filter(key => profile === "v2" || limitFields[key][1] !== "°C");
 }
 
+const hardCutoffs = ["clcv", "chcv"];
+
 function displayLimit(key, value) {
-  return limitFields[key][1] === "V" ? (value / 1000).toFixed(3) : String(value);
+  return (hardCutoffs.includes(key) || limitFields[key][1] === "V") ? (value / 1000).toFixed(3) : String(value);
 }
 
 function syncProtectionDialog(open) {
@@ -1627,7 +1653,7 @@ function dismissProtectionReview() {
 
 function clearProtection() {
   state.protection = {identity: null, edited: new Set(), review: null, busy: false, message: "", editVersion: 0, unresolved: new Set()};
-  for (const key of Object.keys(limitFields)) {
+  for (const key of [...Object.keys(limitFields), ...hardCutoffs]) {
     const input = $("limit" + key.toUpperCase());
     input.value = "";
     input.disabled = true;
@@ -1928,10 +1954,16 @@ function renderProtection(snapshot) {
   const lastRead = atomic ? actual && receipt : legacy.map(key => protectionReceipt(snapshot, key))
     .filter(read => Number.isFinite(read.at)).sort((a, b) => b.at - a.at)[0];
   $("protectionReceipt").textContent = "Last Synced: " + (lastRead?.at ? shortTimestamp(lastRead.at) + (lastRead.current ? "" : " · " + lastRead.label) : "Unavailable");
-  for (const key of protectionKeys(schema)) {
+  for (const key of [...hardCutoffs, ...protectionKeys(schema)]) {
     const id = key.toUpperCase();
     const input = $("limit" + id), note = $("device" + id);
     const value = actual?.[key];
+    const read = atomic ? receipt : protectionReceipt(snapshot, id);
+    const cutoff = hardCutoffs.includes(key);
+    if (cutoff) {
+      input.disabled = false; // The markup keeps this readback read-only for every role.
+      input.value = read.at && Number.isInteger(value) ? displayLimit(key, value) : "";
+    }
     const invalid = editor.edited.has(key) && draft.invalid?.includes(key);
     const entered = input.value === "" ? NaN : Number(input.value);
     const different = editor.edited.has(key) && (!Number.isInteger(value) || entered !== Number(displayLimit(key, value)));
@@ -1940,14 +1972,13 @@ function renderProtection(snapshot) {
     const unsent = !!(different || invalid || unresolved || confirmedDraft);
     input.toggleAttribute("data-unsent", unsent);
     input.setAttribute("aria-invalid", invalid ? "true" : "false");
-    const read = atomic ? receipt : protectionReceipt(snapshot, id);
     const stale = !unresolved && !confirmedDraft && Number.isInteger(value) && read.label === "Stale";
     note.toggleAttribute("data-stale", stale);
     note.toggleAttribute("data-unsent", unsent && !stale);
     note.toggleAttribute("data-match", read.current && Number.isInteger(value) &&
       entered === Number(displayLimit(key, value)) && !unsent && !editor.busy &&
       !actual?.fault && snapshot.telemetry?.SOUR?.settings_fault !== true && snapshot.derived?.integration?.settings_fault !== true && !snapshot.command_control?.writes_paused);
-    const device = Number.isInteger(value) ? displayLimit(key, value) + " " + limitFields[key][1] : "Unavailable";
+    const device = Number.isInteger(value) ? displayLimit(key, value) + " " + (cutoff ? "V" : limitFields[key][1]) : "Unavailable";
     const label = invalid ? "Invalid edit" : unresolved ? "Unverified edit" : confirmedDraft ? "Review current value" : different ? "Unsent" : "";
     note.textContent = [label, "Currently: " + (read.at ? device : "Unavailable"), !read.current && read.at ? read.label : ""].filter(Boolean).join(" · ");
   }
@@ -2112,6 +2143,7 @@ function renderPackSettings(snapshot) {
   }
   const currentConnection = key => snapshot.updated_at?.[key] && (!snapshot.connection?.last_connected_at || snapshot.updated_at[key] >= snapshot.connection.last_connected_at);
   const config = currentConnection("PCFG") ? snapshot.telemetry?.PCFG : null;
+  $("capacityInput").max = String(maxPackAh(snapshot));
   $("capacityForm").hidden = features.pack_config === true && config?.known === true;
   $("readGeometry").hidden = !features.pack_config;
   $("readLegacyCapacity").hidden = !!features.pack_config;
@@ -2124,9 +2156,15 @@ function renderPackSettings(snapshot) {
   renderPackPreview(snapshot);
 }
 
+function maxPackAh(snapshot = state.latest) {
+  const connection = snapshot?.connection;
+  return connection?.connected && connection.verified && !connection.disconnecting &&
+    snapshot.command_control?.verified === true && snapshot.command_control.capabilities?.includes("pack_capacity_10000") ? 10000 : 2000;
+}
+
 function geometryValid() {
   const cell = Number($("cellCapacityInput").value), parallel = Number($("parallelInput").value);
-  return Number.isInteger(cell) && cell >= 1 && cell <= 2000 && Number.isInteger(parallel) && parallel >= 1 && parallel <= 64 && cell * parallel <= 2000;
+  return Number.isInteger(cell) && cell >= 1 && cell <= 2000 && Number.isInteger(parallel) && parallel >= 1 && parallel <= 24 && cell * parallel <= maxPackAh();
 }
 
 const geometryFields = [["cell", "cellCapacityInput"], ["series", "seriesInput"], ["parallel", "parallelInput"]];
@@ -2152,7 +2190,7 @@ function renderPackPreview(snapshot = state.latest) {
     note.textContent = [status, "Currently: " + (known ? config[key] + (key === "cell" ? " Ah" : "") : "Unavailable"),
       known && !read.current ? read.label : ""].filter(Boolean).join(" · ");
   }
-  $("packCapacityPreview").textContent = valid ? `Pack capacity: ${cell * parallel} Ah` : "Enter whole numbers. Capacity must be at most 2000 Ah.";
+  $("packCapacityPreview").textContent = valid ? `Pack capacity: ${cell * parallel} Ah` : `Use 1–2000 Ah per cell and 1–24 parallel, up to ${maxPackAh(snapshot)} Ah total.`;
   applyPermissions();
 }
 
@@ -2366,6 +2404,7 @@ async function boot() {
   });
   $("geometryForm").addEventListener("submit", event => {
     event.preventDefault();
+    if ($("applyGeometry").disabled || !geometryValid()) return;
     sendPackCommand(`SET+PCFG=${$("cellCapacityInput").value}:16:${$("parallelInput").value}`, "GET+PCFG");
   });
   $("directionForm").addEventListener("submit", event => {

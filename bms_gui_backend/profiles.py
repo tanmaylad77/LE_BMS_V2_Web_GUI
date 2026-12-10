@@ -4,6 +4,11 @@ from dataclasses import dataclass
 from .protection import LEGACY_KEYS, LEGACY_TEMP_KEYS
 
 
+LEGACY_PACK_AH = 2000
+EXTENDED_PACK_AH = 10000
+CAPACITY_CAP = "pack_capacity_10000"
+
+
 @dataclass(frozen=True)
 class FirmwareProfile:
     name: str

@@ -44,14 +44,15 @@ class BmsState:
     connection: ConnectionState = field(default_factory=ConnectionState)
     telemetry: dict[str, Any] = field(default_factory=dict)
     updated_at: dict[str, str] = field(default_factory=dict)
-    raw_log: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=250))
+    raw_log: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=100))
     rtc_errors: dict[str, dict[str, str]] = field(default_factory=dict)
     measurement_revision: int = 0
     settings_fault_latched: bool | None = None
 
     def add_raw_line(self, direction: str, line: str, level: str = "text") -> None:
         at = utc_now_iso()
-        self.raw_log.append({"at": at, "direction": direction, "line": line, "level": level})
+        sequence = self.raw_log[-1]["seq"] + 1 if self.raw_log else 1
+        self.raw_log.append({"seq": sequence, "at": at, "direction": direction, "line": line, "level": level})
         if direction == "rx":
             self.connection.last_line_at = at
 

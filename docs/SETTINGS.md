@@ -9,6 +9,11 @@ Open **Settings** on a verified controller to view its protection limits. The fi
 | Low and high temperature recovery, separately for charge and discharge | External monitoring | Editable |
 | Critical voltage, current and applicable temperature cutoffs | Fixed by firmware | Fixed by firmware |
 
+The Cell voltage panel lists the controller’s low hard cutoff, low taper threshold,
+high taper threshold and high hard cutoff in voltage order. Both hard cutoffs
+are read-only for all roles. Their readbacks turn amber and show **Stale** when
+they expire. The graph uses the same reported cutoff values.
+
 These fields correspond to the original desktop parameter editor. The GUI reads the controller before populating values. Older verified firmware supports individual parameter reads through **Read from BMS**, with editing unavailable. Editable protection settings require `txn_prms` and the matching `prms_v1` or `prms_v2` schema. Viewers can inspect the shared cached readings. [Original desktop parameters](https://github.com/tanmaylad77/CentralUnit_ConfigTool/blob/eeeb45b33e004f523fffb8f5bb2a61fcbe6f0be9/bms_stateclass.py)
 
 Keep interface copy concise and operator-facing. Label controls and report outcomes directly. Explain actionable errors and immediate consequences of an action in the interface. Keep tutorials, policy background and engineering notes in the guide.
@@ -27,6 +32,11 @@ The red hard cutoffs stay fixed. **Discard edits** restores the BMS readings.
 Invalid or incomplete proposals clear the curves. Editing the preview sends no command. A source comparison against Central’s compiled voltage policy covered 23,436 direction/voltage comparisons across 18 parameter sets, including adjacent thresholds and zero taper current.
 
 Under **Cell configuration**, each geometry input has its own BMS readback.
+New geometry accepts 16 series, 1–24 parallel and 1–2,000 Ah per cell. The
+total is cell Ah × parallel. A verified controller advertising
+`pack_capacity_10000` accepts up to 10,000 Ah, including 314 Ah × 24 = 7,536 Ah.
+Earlier controllers accept up to 2,000 Ah. Existing 25–64-parallel records
+within that earlier capacity limit remain readable.
 The backend polls supported controllers for geometry every three seconds and
 shares each update with viewers and operators. A pending geometry read is
 allowed to finish before the next one starts.

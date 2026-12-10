@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=25" />
+    <link rel="stylesheet" href="/static/styles.css?v=26" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -161,7 +161,7 @@
         <section id="operationSettings" class="panel" hidden>
           <h2>MASTER ENABLE</h2>
           <p>Current Status: <strong id="operationPermission">Unavailable</strong></p>
-          <p class="operation-hint">To alter settings first disable charge and discharge</p>
+          <p class="operation-hint" id="operationHint"></p>
           <div class="split-buttons">
             <button id="operationToggle" type="button" disabled>Disable Operation</button>
           </div>
@@ -173,8 +173,10 @@
             <form id="protectionForm">
               <div class="protection-fields">
                 <fieldset><legend>Cell voltage</legend>
+                  <label>Low hard cutoff (V)<input type="number" id="limitCLCV" step=".001" aria-describedby="deviceCLCV" readonly /></label><small id="deviceCLCV" class="device-limit"></small>
                   <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" aria-describedby="deviceSLCV" required /></label><small id="deviceSLCV" class="device-limit"></small>
                   <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" aria-describedby="deviceSHCV" required /></label><small id="deviceSHCV" class="device-limit"></small>
+                  <label>High hard cutoff (V)<input type="number" id="limitCHCV" step=".001" aria-describedby="deviceCHCV" readonly /></label><small id="deviceCHCV" class="device-limit"></small>
 
                 </fieldset>
                 <fieldset><legend>Charge current</legend>
@@ -242,7 +244,7 @@
               <form id="geometryForm" class="geometry-form">
                 <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required aria-describedby="geometry-cell" /><small id="geometry-cell" class="device-limit"></small></label>
                 <label>Cells in series<input id="seriesInput" type="number" value="16" min="16" max="16" readonly aria-describedby="geometry-series" /><small id="geometry-series" class="device-limit"></small></label>
-                <label>Cells in parallel<input id="parallelInput" type="number" min="1" max="64" step="1" required aria-describedby="geometry-parallel" /><small id="geometry-parallel" class="device-limit"></small></label>
+                <label>Cells in parallel<input id="parallelInput" type="number" min="1" max="24" step="1" required aria-describedby="geometry-parallel" /><small id="geometry-parallel" class="device-limit"></small></label>
                 <button id="applyGeometry" type="submit">Save configuration</button>
               </form>
               <p id="packCapacityPreview" class="muted"></p>
@@ -393,6 +395,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=36"></script>
+    <script src="/static/app.js?v=37"></script>
   </body>
 </html>

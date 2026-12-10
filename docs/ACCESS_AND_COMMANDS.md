@@ -237,3 +237,5 @@ For GUI commit `c454051`, the Mac suite passed 220 tests with nine Windows-only 
 With Central firmware `e7cd3fe`, the live Windows service negotiated `txn_oper` and `can2_diag`. The controller confirmed Disable with `ram=verified,rtc=na,nvs=na,value=0`. The broker preserved the existing write pause through Disable and cleared it after all eight recovery reads and explicit operator acknowledgement. Charge and discharge limits stayed at 0 A. The provisional 80.01% runtime SoC estimate resumed after the firmware reset.
 
 Central reported successful local CAN transmission and observed receive traffic while the operator reported the Cerbo disconnected. `SOUR.can2` agreed with the batch diagnostic. The receiver’s identity and its interpretation of the limits still require readback at the Cerbo. Operation remained inhibited throughout this check.
+
+**Debug → Serial log** shows the latest 100 receive and transmit records in receipt order. **Clear** clears this browser’s view. Subsequent identical messages appear as separate receipts. The command audit remains available independently.

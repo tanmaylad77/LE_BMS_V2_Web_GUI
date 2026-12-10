@@ -141,7 +141,7 @@ class Hub:
             self.state.add_raw_line('rx', line)
             await self.broadcast()
             return
-        parsed = parse_telemetry_line(line)
+        parsed = parse_telemetry_line(line, max_pack_ah=self.broker.max_pack_ah)
         if parsed.level == 'ok' and parsed.key == 'BOOT':
             self.broker.invalidate('Controller BOOT; previous attribution invalidated.')
             self.broker.blocked = True

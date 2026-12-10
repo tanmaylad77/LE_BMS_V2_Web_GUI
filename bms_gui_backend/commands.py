@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import re
 
 from .protection import parse_payload, LEGACY_KEYS, LEGACY_TEMP_KEYS
-from .profiles import CENTRAL_V2_ALLOWED_COMMANDS
+from .profiles import CENTRAL_V2_ALLOWED_COMMANDS, LEGACY_PACK_AH
 
 
 class CommandError(ValueError):
@@ -25,7 +25,7 @@ class SerialCommand:
         return f"{self.text}\r\n".encode("utf-8")
 
 
-def normalize_command(text: str) -> SerialCommand:
+def normalize_command(text: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> SerialCommand:
     if text.strip().upper().startswith("SET+PRMS="):
         payload = text.partition('=')[2]
         try:
@@ -46,8 +46,8 @@ def normalize_command(text: str) -> SerialCommand:
     geometry = re.fullmatch(r"SET\+PCFG=([0-9]{1,4}):16:([0-9]{1,2})", command)
     if geometry:
         cell, parallel = map(int, geometry.groups())
-        if not 1 <= cell <= 2000 or not 1 <= parallel <= 64 or cell * parallel > 2000:
-            raise CommandError("Pack geometry requires cell 1..2000 Ah, 16 series, 1..64 parallel and pack capacity <=2000 Ah.")
+        if not 1 <= cell <= 2000 or not 1 <= parallel <= 24 or cell * parallel > max_pack_ah:
+            raise CommandError(f"Pack geometry requires cell 1..2000 Ah, 16 series, 1..24 parallel and pack capacity <={max_pack_ah} Ah.")
         return SerialCommand(f"SET+PCFG={cell}:16:{parallel}")
     rtc = re.fullmatch(r"SET\+RTCT=([0-9]{1,10})", command)
     if rtc:
@@ -60,7 +60,7 @@ def normalize_command(text: str) -> SerialCommand:
     if setting:
         key, raw = setting.groups()
         value = int(raw)
-        minimum, maximum = (1, 2000) if key == "CAPA" else (0, 10000)
+        minimum, maximum = (1, max_pack_ah) if key == "CAPA" else (0, 10000)
         if not minimum <= value <= maximum:
             raise CommandError(f"{key} must be an integer from {minimum} to {maximum}.")
         return SerialCommand(f"SET+{key}={value}")

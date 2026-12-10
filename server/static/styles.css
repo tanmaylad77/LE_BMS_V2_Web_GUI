@@ -1,5 +1,18 @@
+/* Supply digits in mixed labels and timestamps without changing their prose face. */
+@font-face {
+  font-family: "Dashboard digits";
+  src: local("Courier"), local("Courier New"), local("Liberation Mono"), local("Menlo");
+  unicode-range: U+0030-0039;
+}
+@font-face {
+  font-family: "Dashboard digits";
+  src: local("Courier Bold"), local("Courier New Bold"), local("Liberation Mono Bold"), local("Menlo Bold");
+  font-weight: 600 900;
+  unicode-range: U+0030-0039;
+}
 :root {
   color-scheme: dark;
+  --numeric-font: Courier, "Courier New", monospace;
   --ui-font: Bahnschrift, Helvetica, Arial, sans-serif;
   --bg: #0d1117;
   --page-wash: #162747;
@@ -67,7 +80,7 @@ body {
   background-image: linear-gradient(135deg, var(--page-wash), transparent 48%),
     repeating-linear-gradient(135deg, transparent 0 95px, var(--page-rule) 95px 96px);
   color: var(--text);
-  font-family: var(--ui-font);
+  font-family: "Dashboard digits", var(--ui-font);
 }
 
 button,
@@ -661,7 +674,7 @@ body.light .heat-tooltip {
   padding: 10px;
   background: #0b0f14;
   color: #e8edf2;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--numeric-font);
   font-size: 12px;
   line-height: 1.35;
 }
@@ -1010,3 +1023,11 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 @media (max-width: 480px) {
   .page-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
 }
+
+
+input[type="number"], #PSOC_RING, .metric-grid.primary strong, #CCLA, #DCLA,
+.stat-line strong, .stat-line em, .mini-stats strong, #capacityValue,
+#limitChart .numeric-label, #currentChart .numeric-label {
+  font-family: var(--numeric-font);
+}
+#protectionForm input[readonly] { color: var(--muted); }

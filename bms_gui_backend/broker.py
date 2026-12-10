@@ -7,7 +7,8 @@ import re
 import time
 import uuid
 from .protection import parse_payload, MAX_REV, LEGACY_KEYS, LEGACY_TEMP_KEYS
-from .commands import normalize_command
+from .commands import CommandError, normalize_command
+from .profiles import CAPACITY_CAP, EXTENDED_PACK_AH, LEGACY_PACK_AH
 from .transactions import WRITE_CAPS, parse_ack
 from .telemetry_parser import parse_telemetry_line
 
@@ -15,8 +16,8 @@ RECONCILE_KEYS = ('BCAP', 'BORD', 'CAPA', 'PSOC', 'RCAP', 'RTCS')
 RECONCILE_MAX_AGE = 60  # Monotonic receipt age; repeat reads if review takes longer.
 
 
-def valid_observation(line, key):
-    parsed = parse_telemetry_line(line)
+def valid_observation(line, key, *, max_pack_ah=LEGACY_PACK_AH):
+    parsed = parse_telemetry_line(line, max_pack_ah=max_pack_ah)
     if parsed.level != 'ok' or parsed.key != key:
         return False
     raw = line.partition('=')[2]
@@ -24,10 +25,12 @@ def valid_observation(line, key):
         names = [re.split('[:=]', part, maxsplit=1)[0] for part in raw.split(',')]
         if len(names) != len(set(names)):
             return False
-    if key in {'CAPA', 'PSOC', 'RCAP'}:
+    if key == 'PSOC':
         if not re.fullmatch(r'[0-9]{1,9}', raw):
             return False
-        return 1 <= int(raw) <= 2000 if key == 'CAPA' else 0 <= int(raw) <= (10000 if key == 'PSOC' else 200000)
+        return 0 <= int(raw) <= 10000
+    if key in {'CAPA', 'RCAP'}:
+        return bool(re.fullmatch(r'[0-9]{1,9}', raw))  # Parser also checks the negotiated ceiling.
     if key in LEGACY_KEYS + LEGACY_TEMP_KEYS:
         return type(parsed.value) is int and -32768 <= parsed.value <= 32767
     if key in {'SDIR', 'OPER'}:
@@ -96,9 +99,23 @@ class Broker:
         if self.waiter and not self.waiter.done():
             self.waiter.set_result(('uncertain', reason, None))
 
+    @property
+    def max_pack_ah(self):
+        connection = self.hub.state.connection
+        if (getattr(self.hub, 'requires_verification', False) and connection.connected
+                and connection.verified and not connection.disconnecting and self.hub.protocol
+                and CAPACITY_CAP in self.hub.protocol['caps']):
+            return EXTENDED_PACK_AH
+        return LEGACY_PACK_AH
+
     def write_restriction(self, command):
         if not command.startswith('SET+'):
             return None
+        if command.startswith(('SET+CAPA=', 'SET+PCFG=')):
+            try:
+                normalize_command(command, max_pack_ah=self.max_pack_ah)
+            except CommandError as exc:
+                return str(exc)
         if command.startswith('SET+OPER='):
             if not (getattr(self.hub, 'requires_verification', False) and self.hub.state.connection.verified
                     and self.hub.state.profile.operation_supported and self.hub.protocol
@@ -134,7 +151,7 @@ class Broker:
         return hashlib.sha256('|'.join(parts).encode()).hexdigest()
 
     def submit(self, text, actor, token=None, protection_context=None):
-        command = normalize_command(text).text
+        command = normalize_command(text, max_pack_ah=self.max_pack_ah).text
         if command.startswith(('SET+OPER=', 'SET+PRMS=')) and (token is None or not self.authorize(token)):
             raise RuntimeError('Operation requires an active operator session.')
         if getattr(self.hub, "requires_verification", False):
@@ -225,7 +242,7 @@ class Broker:
             result = parse_telemetry_line(line)
             if result.key != 'PRMS' or result.level != 'ok' or result.value['profile'] != self.hub.state.profile.protection_profile:
                 return
-        if cmd.startswith('GET+') and valid_observation(line, cmd[4:]):
+        if cmd.startswith('GET+') and valid_observation(line, cmd[4:], max_pack_ah=self.max_pack_ah):
             match = ('confirmed', 'Fresh observed state; query attribution and persistence are not established.', line)
             self.observed[cmd[4:]] = time.monotonic()
         elif cmd.startswith('SET+CAPA=') and line == 'OK+CAPA=' + cmd.split('=')[1]:

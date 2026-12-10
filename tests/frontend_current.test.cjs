@@ -19,6 +19,8 @@ function dashboard() {
     addEventListener(name, handler) { this.handlers[name] = handler; },
     style: { setProperty(key, value) { this[key] = value; } },
     appendChild(child) { this.children.push(child); },
+    get firstElementChild() { return this.children[0]; },
+    removeChild(child) { this.children.splice(this.children.indexOf(child), 1); },
     replaceChildren() { this.children = []; },
   });
   const charts = [];
@@ -409,7 +411,7 @@ test('Clear log keeps old rows hidden on updates and ring rollover, retaining ne
   const view = dashboard();
   const old = [0,1,2].map(i => ({at:`2026-10-09T12:00:0${i}Z`, line:`old ${i}`}));
   const data = snapshot(); data.raw_log = old; data.command_control = {server_polling:true};
-  view.run(data, 'receiveSnapshot(snapshot); clearLogView()');
+  view.run(data, 'state.activePage="debug"; receiveSnapshot(snapshot); clearLogView()');
   assert.equal(view.elements.get('rawLog').children.length, 0);
   view.run(data, 'receiveSnapshot(snapshot)');
   assert.equal(view.elements.get('rawLog').children.length, 0);
@@ -736,7 +738,7 @@ test('geometry is firmware-backed, preview is parallel only, and direction never
   assert.equal(currentChart(view).values[1],-1.23);
   view.elements.get('parallelInput').value='7';
   vm.runInContext('renderPackPreview()',view.context);
-  assert.match(view.elements.get('packCapacityPreview').textContent,/at most 2000 Ah/);
+  assert.match(view.elements.get('packCapacityPreview').textContent,/up to 2000 Ah/);
   data.command_control.measurement_revision=1;
   data.derived.shunts[1].raw_fresh=false;view.run(data);
   assert.equal(currentChart(view).values[1],null);
@@ -1647,4 +1649,91 @@ test('limit handles follow typed edits, keyboard steps and wire bounds; read-onl
   assert.equal(handle('cnam'),undefined);
   const disabledValue=view.elements.get('limitCNAM').value;
   keypress('cnam','ArrowDown');assert.equal(view.elements.get('limitCNAM').value,disabledValue);
+});
+
+test('hard cutoffs use actual fixed readbacks, per-field freshness and no editable or drag payload', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../server/static/index.html'), 'utf8');
+  for (const role of ['viewer', 'operator', 'admin']) {
+    const view = dashboard(), data = settingsSnapshot();
+    data.telemetry.PRMS.clcv = 3025; data.telemetry.PRMS.chcv = 3575;
+    view.run(data, `state.auth={authenticated:true,role:"${role}"}; render(snapshot)`);
+    for (const [id, volts] of [['CLCV','3.025'], ['CHCV','3.575']]) {
+      assert.match(html, new RegExp('<input[^>]+id="limit'+id+'"[^>]+ readonly'));
+      assert.equal(view.elements.get('limit'+id).value, volts);
+      const note = view.elements.get('device'+id);
+      assert.equal(note.textContent, 'Currently: '+volts+' V');
+      assert.ok('data-match' in note.attributes);
+      assert.equal(vm.runInContext(`protectionKeys("v1").includes("${id.toLowerCase()}")`,view.context), false);
+      assert.equal(vm.runInContext(`"${id.toLowerCase()}" in limitHandles`,view.context), false);
+    }
+    data.updated_at.PRMS = new Date(Date.now()-65000).toISOString();
+    data.connection.last_connected_at = new Date(Date.now()-90000).toISOString();
+    view.run(data);
+    assert.ok('data-stale' in view.elements.get('deviceCLCV').attributes);
+    assert.equal('data-match' in view.elements.get('deviceCLCV').attributes,false);
+    data.connection.verified=false; view.run(data);
+    assert.equal(view.elements.get('limitCHCV').value,'');
+  }
+});
+
+test('master hint and status reflect confirmed permission, pending and stale stay neutral', () => {
+  const view = dashboard(), data = settingsSnapshot();
+  data.derived.operation = {permission:1, valid_until:new Date(Date.now()+6000).toISOString()};
+  for (const [permission, text, color, hint, hintColor] of [
+    [1,'ENABLED','good','To alter settings first disable here','bad'],
+    [0,'DISABLED','bad','Edit settings below','good'],
+    [null,'Unavailable','muted','','muted'],
+  ]) {
+    data.derived.operation.permission=permission;
+    view.run(data);
+    const status=view.elements.get('operationPermission'), help=view.elements.get('operationHint');
+    assert.equal(status.textContent,text); assert.equal(status.style.color,'var(--'+color+')');
+    assert.equal(help.textContent,hint); assert.equal(help.style.color,'var(--'+hintColor+')');
+  }
+  data.derived.operation.permission=0;
+  view.run(data,'state.operationPending="Enabling…"; renderMasterEnable(snapshot)');
+  assert.equal(view.elements.get('operationPermission').textContent,'Enabling…');
+  assert.equal(view.elements.get('operationHint').textContent,'');
+});
+
+test('pack geometry uses only the live verified capacity capability and limits new proposals to 24P', () => {
+  const view=dashboard(), data=v1Snapshot();
+  data.command_control.verified=true;
+  data.command_control.capabilities.push('pack_capacity_10000','txn_pcfg');
+  data.profile.features.pack_config=true;
+  view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  function draft(cell, parallel) {
+    view.elements.get('cellCapacityInput').value=String(cell); view.elements.get('parallelInput').value=String(parallel);
+    view.run(data,'renderPackPreview(snapshot)');
+    return !view.elements.get('applyGeometry').disabled;
+  }
+  assert.ok(draft(314,24)); assert.match(view.elements.get('packCapacityPreview').textContent,/7536 Ah/);
+  assert.ok(draft(2000,5)); assert.equal(draft(1,25),false); assert.equal(draft(2000,6),false);
+  data.connection.disconnecting=true; view.run(data); assert.equal(draft(314,24),false);
+  data.connection.disconnecting=false; data.command_control.capabilities=['txn_pcfg'];
+  view.run(data); assert.equal(draft(314,24),false); assert.ok(draft(314,6));
+});
+
+test('serial log caps snapshots and clear history; Debug reuses DOM rows across identical receipts and rollover', () => {
+  const view=dashboard(), data=snapshot();
+  const row = seq => ({seq,at:'2026-12-10T00:00:00Z',line:'same',level:'ok',direction:'rx'});
+  data.raw_log=Array.from({length:120},(_,i)=>row(i+1));
+  view.run(data);
+  assert.equal(vm.runInContext('state.latest.raw_log.length',view.context),100);
+  assert.equal(view.elements.has('rawLog'),false);
+  view.run(data,'state.activePage="debug"; render(snapshot)');
+  const box=view.elements.get('rawLog'), initial=box.children.slice();
+  assert.equal(initial.length,100);
+  view.run(data);
+  assert.ok(initial.every((node,i)=>node === box.children[i]));
+  data.raw_log.push(row(121)); view.run(data);
+  assert.equal(box.children.length,100);
+  assert.ok(initial.slice(1).every((node,i)=>node === box.children[i]));
+  view.run(data,'clearLogView()');
+  assert.equal(box.children.length,0); assert.equal(vm.runInContext('state.logBaseline.length',view.context),100);
+  data.raw_log.push(row(122),row(123)); view.run(data); assert.equal(box.children.length,2);
+  view.run(data,'state.activePage="settings"');
+  data.raw_log.push(row(124)); view.run(data); assert.equal(box.children.length,2);
+  view.run(data,'state.activePage="debug"; renderLog(state.latest.raw_log)');
+  assert.equal(box.children.length,3);
 });

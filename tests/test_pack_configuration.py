@@ -90,3 +90,83 @@ def test_server_geometry_poll_follows_capability_and_skips_pending(tmp_path, mod
         hub.broker.finish(reads[0], 'confirmed', 'Read complete.')
         hub.poll_capture()
         assert sum(op['command'] == 'GET+PCFG' for op in hub.broker.operations.values()) == 2
+
+
+@pytest.mark.parametrize("line,new_only", [
+    ("OK+CAPA=10000", True), ("OK+RCAP=1000000", True),
+    ("OK+PCFG=cell=314,series=16,parallel=24,pack=7536,known=1", True),
+    ("OK+PCFG=cell=500,series=16,parallel=20,pack=10000,known=1", True),
+    ("OK+PCFG=cell=20,series=16,parallel=64,pack=1280,known=1", False),
+])
+def test_capacity_read_and_reconciliation_share_negotiated_bounds(line, new_only):
+    from bms_gui_backend.broker import valid_observation
+    key = line[3:].partition("=")[0]
+    for limit in (2000, 10000):
+        valid = not new_only or limit == 10000
+        assert valid_observation(line, key, max_pack_ah=limit) == valid
+        assert (parse_telemetry_line(line, max_pack_ah=limit).level == "ok") == valid
+
+
+@pytest.mark.parametrize("line", [
+    "OK+CAPA=10001", "OK+RCAP=1000001", "OK+RCAP=-1",
+    "OK+PCFG=cell=500,series=16,parallel=21,pack=10500,known=1",
+    "OK+PCFG=cell=314,series=16,parallel=25,pack=7850,known=1",
+])
+def test_extended_capacity_still_rejects_invalid_reports(line):
+    assert parse_telemetry_line(line, max_pack_ah=10000).level == "warning"
+
+
+@pytest.mark.parametrize("command,capacity", [
+    ("SET+PCFG=314:16:24", 7536), ("SET+CAPA=10000", 10000),
+    ("SET+PCFG=2000:16:5", 10000),
+])
+def test_large_pack_broker_checks_capability_at_queue_and_handoff(tmp_path, command, capacity):
+    async def scenario():
+        hub = verified_hub(tmp_path)
+        broker = hub.broker
+        caps = hub.protocol["caps"]
+        caps.add("txn_pcfg")
+        hub.state.profile = negotiated_profile("LE_BMS_A_V2_Central", caps)
+        with pytest.raises(CommandError):
+            broker.submit(command, "operator")
+        caps.add("pack_capacity_10000")
+        for invalid in ("SET+PCFG=1:16:25", "SET+CAPA=10001", "SET+PCFG=2000:16:6"):
+            with pytest.raises(CommandError):
+                broker.submit(invalid, "operator")
+        queued = broker.submit(command, "operator")
+        caps.remove("pack_capacity_10000")
+        broker.start()
+        await broker.queue.join()
+        assert broker.operations[queued["id"]]["status"] == "rejected"
+        hub.transport.write.assert_not_awaited()
+        caps.add("pack_capacity_10000")
+        hub.state.connection.verified = False
+        with pytest.raises(CommandError):
+            broker.submit(command, "operator")
+        hub.state.connection.verified = True
+
+        async def reply(wire):
+            assert b"SET+TXN1=" in wire
+            txn = broker.current["_transaction"]
+            await hub.handle_line("OK+CAPA=" + str(capacity))
+            assert hub.state.telemetry["CAPA"] == capacity and not broker.waiter.done()
+            await hub.handle_line(acknowledgement(txn, value=str(capacity)))
+
+        hub.transport.write.side_effect = reply
+        op = broker.submit(command, "operator")
+        await broker.queue.join()
+        assert broker.operations[op["id"]]["status"] == "confirmed"
+        await broker.stop()
+    asyncio.run(scenario())
+
+
+def test_serial_ring_preserves_equal_receipts_within_100_records(monkeypatch):
+    from bms_gui_backend.state import BmsState
+    monkeypatch.setattr("bms_gui_backend.state.utc_now_iso", lambda: "2026-12-10T00:00:00Z")
+    state = BmsState()
+    for _ in range(75):
+        state.note_tx("GET+CAPA")
+        state.apply(parse_telemetry_line("OK+CAPA=1884"))
+    log = state.snapshot()["raw_log"]
+    assert [row["seq"] for row in log] == list(range(51, 151))
+    assert [row["direction"] for row in log] == ["tx", "rx"] * 50
