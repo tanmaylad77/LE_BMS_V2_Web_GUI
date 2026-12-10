@@ -292,3 +292,36 @@ readbacks and absence of horizontal overflow or JavaScript errors. All 107
 frontend tests passed. All 15 read-only live checks passed after static
 deployment, with unchanged protection settings, geometry, operating limits,
 backend process and serial session. No controller settings were written.
+
+### Uniform pack readbacks and Remote Desktop transitions — 10 December 2026
+
+Revision `979d29a` changes the header to **User: username**. Cell configuration
+has a boxed **Current: 1884 Ah** readback in its heading, replacing the redundant
+bottom draft-capacity label. Shunt direction uses a matching **Current: Normal**
+or **Current: Reversed** box. Both values come from the BMS. Draft edits preserve
+those reported values and show **Unsent**. Fresh matching values are green;
+known stale values are amber. Pending or unresolved writes cannot imply a
+confirmed match. Supported controllers now share automatic SDIR reads through
+the existing backend polling loop.
+
+The user's subsequent motion preference supersedes the previous reduced-motion
+behaviour: the login fade lasts one second, and tab slides run even when the
+Remote Desktop session requests reduced motion. The static Pack badge remains.
+Native Edge in the active Windows session confirmed a 1.0 s login fade and a
+0.16 s tab animation with a nonzero slide transform while reduced motion was
+reported. The OS preference itself was not changed.
+
+All 298 host tests and 109 frontend tests passed, with nine Windows-specific
+host skips. Native 1440/768/320 px inspection confirmed the username, boxed
+readbacks, removed duplicate label, and no horizontal overflow or script errors.
+Browser-only draft, stale and disconnected fixtures retained actual BMS values
+and showed the appropriate unsent, amber or unavailable states. No test submitted
+a controller settings write.
+
+Deployment restarted the installed backend task once to enable direction
+polling. Sixty snapshots over 65.35 s contained 23 distinct direction receipts;
+maximum direction and geometry ages were 2.97 s and 3.06 s. All eleven sustained
+checks and fifteen final integration checks passed. The pack remained 16S6P,
+1,884 Ah, Normal direction, protection revision 9 with a 130 A charge taper,
+trusted SoC and enabled 200/250 A limits. Cell/shunt data stayed fresh and the
+CAN transmit error count stayed at zero. No firmware change was made.
