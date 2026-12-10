@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=27" />
+    <link rel="stylesheet" href="/static/styles.css?v=28" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -172,12 +172,23 @@
           <div class="protection-layout">
             <form id="protectionForm">
               <div class="protection-fields">
-                <fieldset><legend>Cell voltage</legend>
-                  <label>Low hard cutoff (V)<input type="number" id="limitCLCV" step=".001" aria-describedby="deviceCLCV" readonly /></label><small id="deviceCLCV" class="device-limit"></small>
-                  <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" aria-describedby="deviceSLCV" required /></label><small id="deviceSLCV" class="device-limit"></small>
-                  <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" aria-describedby="deviceSHCV" required /></label><small id="deviceSHCV" class="device-limit"></small>
-                  <label>High hard cutoff (V)<input type="number" id="limitCHCV" step=".001" aria-describedby="deviceCHCV" readonly /></label><small id="deviceCHCV" class="device-limit"></small>
-
+                <fieldset class="cell-voltage-settings"><legend>Cell voltage</legend>
+                  <div class="voltage-setting">
+                    <label>Low hard cutoff (V)<input type="number" id="limitCLCV" step=".001" aria-describedby="deviceCLCV" readonly /></label>
+                    <small id="deviceCLCV" class="device-limit"></small>
+                  </div>
+                  <div class="voltage-setting">
+                    <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" aria-describedby="deviceSLCV" required /></label>
+                    <small id="deviceSLCV" class="device-limit"></small>
+                  </div>
+                  <div class="voltage-setting">
+                    <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" aria-describedby="deviceSHCV" required /></label>
+                    <small id="deviceSHCV" class="device-limit"></small>
+                  </div>
+                  <div class="voltage-setting">
+                    <label>High hard cutoff (V)<input type="number" id="limitCHCV" step=".001" aria-describedby="deviceCHCV" readonly /></label>
+                    <small id="deviceCHCV" class="device-limit"></small>
+                  </div>
                 </fieldset>
                 <fieldset><legend>Charge current</legend>
                   <label>Normal limit (A)<input type="number" id="limitCNAM" step="1" aria-describedby="deviceCNAM" required /></label><small id="deviceCNAM" class="device-limit"></small>

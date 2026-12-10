@@ -888,7 +888,18 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 #page-settings fieldset { margin: 0; min-width: 0; padding: 12px; border: 1px solid var(--line); display: grid; gap: 10px; align-content: start; }
 #page-settings legend { padding: 0 4px; font-weight: 600; }
 #page-settings .protection-fields legend { font-size: 1.16rem; font-weight: 700; }
-.protection-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 12px; }
+#protectionForm { container-type: inline-size; }
+.protection-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.cell-voltage-settings { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.voltage-setting { display: grid; min-width: 0; gap: 4px; align-content: start; }
+.voltage-setting .device-limit { margin-top: 0; }
+@container (min-width: 36rem) {
+  .protection-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .cell-voltage-settings, .temperature-settings { grid-column: span 2; }
+}
+@container (max-width: 21rem) {
+  .protection-fields, .cell-voltage-settings { grid-template-columns: minmax(0, 1fr); }
+}
 #protectionForm input[type="number"] { min-height: 46px; padding: 6px 10px; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
 #protectionForm input[data-unsent], #geometryForm input[data-unsent] { border-color: var(--bad); color: var(--bad); }
 .device-limit {
@@ -997,7 +1008,7 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 #page-settings .current-controls .command-form { margin: 0; }
 #page-settings .settings-columns input, #page-settings .settings-columns select, #page-settings .current-controls button { min-height: 36px; }
 @media (min-width: 881px) {
-  .protection-layout { grid-template-columns: minmax(0, 3fr) minmax(20rem, 2fr); }
+  .protection-layout { grid-template-columns: minmax(0, 1.9fr) minmax(18rem, 1fr); }
   .curve-zones { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 2px 8px; }
   .curve-zones dt { grid-row: 1; }
   .curve-zones dd { grid-row: 2; }
