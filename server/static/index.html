@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=23" />
+    <link rel="stylesheet" href="/static/styles.css?v=24" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -119,7 +119,8 @@
               <span id="voltageAge" class="age-chip">--</span>
             </div>
             <div class="chart-box">
-              <canvas id="voltageChart" width="920" height="260"></canvas>
+              <canvas id="voltageChart" width="920" height="260" role="img" aria-label="Cell voltages"></canvas>
+              <p id="cellVoltageOverflow" class="muted" hidden></p>
             </div>
           </section>
 
@@ -158,12 +159,11 @@
 
       <section id="page-settings" class="page">
         <section id="operationSettings" class="panel" hidden>
-          <h3>Charge and discharge</h3>
-          <p>Operating permission · <strong id="operationPermission">Unavailable</strong></p>
+          <h2>MASTER ENABLE</h2>
+          <p>Current Status: <strong id="operationPermission">Unavailable</strong></p>
           <p class="operation-hint">To alter settings first disable charge and discharge</p>
           <div class="split-buttons">
-            <button id="enableOperation" type="button" disabled>Enable operation</button>
-            <button id="disableOperation" type="button" class="secondary" disabled>Disable operation</button>
+            <button id="operationToggle" type="button" disabled>Disable Operation</button>
           </div>
         </section>
         <section class="panel" id="protectionPanel" hidden>
@@ -208,11 +208,14 @@
             <figure class="limit-preview">
               <figcaption>Voltage-only current limits</figcaption>
               <svg id="limitChart" viewBox="0 0 450 220" role="img" aria-label="Draft voltage-only current limits"></svg>
-              <dl id="curveZones" class="curve-zones" hidden>
-                <dt>Discharge taper</dt><dd id="dischargeZone"></dd>
-                <dt>Normal band</dt><dd id="normalZone"></dd>
-                <dt>Charge taper</dt><dd id="chargeZone"></dd>
-              </dl>
+              <div id="curveZones" hidden>
+                <dl class="curve-zones">
+                  <dt>Discharge taper</dt><dd id="dischargeZone"></dd>
+                  <dt>Normal band</dt><dd id="normalZone"></dd>
+                  <dt>Charge taper</dt><dd id="chargeZone"></dd>
+                </dl>
+                <p class="hard-cutoffs">Hard cutoffs · <span id="cutoffValues"></span></p>
+              </div>
               <p id="limitChartStatus" class="muted"></p>
             </figure>
           </div>
@@ -389,6 +392,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=34"></script>
+    <script src="/static/app.js?v=35"></script>
   </body>
 </html>

@@ -70,3 +70,23 @@ def test_firmware_rejected_geometry_zero_is_correlated_rejection_not_timeout():
         failed=acknowledgement(request,'uncertain',ram='unverified',nvs='na',value=actual,reason='ram_readback_failed')
         assert parse_ack(failed,request)
         assert parse_ack(failed.replace('status=uncertain','status=applied'),request) is None
+
+
+@pytest.mark.parametrize('model', ['LE_BMS_A_V1_Central', 'LE_BMS_A_V2_Central'])
+@pytest.mark.parametrize('geometry_supported', [False, True])
+def test_server_geometry_poll_follows_capability_and_skips_pending(tmp_path, model, geometry_supported):
+    hub = verified_hub(tmp_path)
+    caps = {'source_status', 'voltage_bmic', 'current_legacy', 'temperature_external'}
+    if geometry_supported:
+        caps.add('txn_pcfg')
+    hub.state.profile = negotiated_profile(model, caps)
+    hub.protocol['caps'] = caps
+    hub.poll_capture()
+    hub.poll_capture()
+    reads = [op for op in hub.broker.operations.values() if op['command'] == 'GET+PCFG']
+    assert len(reads) == int(geometry_supported)
+    if reads:
+        assert reads[0]['actor'] == 'service' and reads[0]['status'] == 'pending'
+        hub.broker.finish(reads[0], 'confirmed', 'Read complete.')
+        hub.poll_capture()
+        assert sum(op['command'] == 'GET+PCFG' for op in hub.broker.operations.values()) == 2

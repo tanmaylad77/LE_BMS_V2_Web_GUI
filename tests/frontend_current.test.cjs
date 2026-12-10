@@ -40,6 +40,7 @@ function dashboard() {
   // Exercise the render functions with a mocked DOM. This harness excludes application startup.
   vm.runInContext(source.slice(0, source.lastIndexOf('boot().catch')), context);
   vm.runInContext(`
+    const paintCellBars = drawBarChart;
     drawBarChart = (canvas, values, options) => charts.push({values, options});
     markVoltageFreshness = () => {};
     markHeatmapFreshness = () => {};
@@ -815,22 +816,21 @@ test('operating permission, CAN batches and controls expire independently of the
   view.run(data, 'state.auth={authenticated:true,role:"viewer"}; render(snapshot)');
   assert.equal(view.elements.get('CCLA').textContent, '0.00 A');
   assert.equal(view.elements.get('operationSettings').hidden, false);
-  assert.equal(view.elements.get('operationPermission').textContent, 'Inhibited');
-  assert.equal(view.elements.get('enableOperation').disabled, true);
-  assert.equal(view.elements.get('disableOperation').disabled, true);
+  assert.equal(view.elements.get('operationPermission').textContent, 'DISABLED');
+  assert.equal(view.elements.get('operationToggle').disabled, true);
   assert.equal(view.elements.get('canTransmit').textContent, 'Batch transmitted');
   assert.match(view.elements.get('canRegisters').textContent, /errors=0/);
   view.run(data, 'state.auth.role="operator"; applyPermissions()');
-  assert.equal(view.elements.get('enableOperation').disabled, false);
+  assert.equal(view.elements.get('operationToggle').disabled, false);
   data.command_control.writes_paused = true;
   view.run(data);
-  assert.equal(view.elements.get('enableOperation').disabled, true);
-  assert.equal(view.elements.get('disableOperation').disabled, false);
+  assert.equal(view.elements.get('operationToggle').disabled, true);
+  assert.equal(view.elements.get('operationToggle').textContent, 'Enable Operation');
   data.derived.operation.permission = 1;
   data.derived.operation.enable_until = null;
   data.derived.operation.can2.batch = 0;
   view.run(data);
-  assert.equal(view.elements.get('operationPermission').textContent, 'Enabled');
+  assert.equal(view.elements.get('operationPermission').textContent, 'ENABLED');
   assert.equal(view.elements.get('canTransmit').textContent, 'Batch unsuccessful');
   advance(6001);
   view.run(data, 'refreshAgeChips()');
@@ -838,10 +838,10 @@ test('operating permission, CAN batches and controls expire independently of the
   assert.equal(view.elements.get('canTransmit').textContent, 'Unavailable');
   assert.equal(view.elements.get('canRegisters').textContent, 'Unavailable');
   assert.equal(view.elements.get('CCLA').textContent, 'Unavailable');
-  assert.equal(view.elements.get('disableOperation').disabled, false);
+  assert.equal(view.elements.get('operationToggle').disabled, false);
   data.connection.disconnecting = true;
   view.run(data);
-  assert.equal(view.elements.get('disableOperation').disabled, true);
+  assert.equal(view.elements.get('operationToggle').disabled, true);
   view.run(snapshot());
   assert.equal(view.elements.get('operationSettings').hidden, true);
   assert.equal(view.elements.get('canDiagnostics').hidden, true);
@@ -1322,7 +1322,7 @@ test('server-clock receipts survive browser skew and expire without new observat
   assert.equal(view.elements.get('CCLA').textContent, '200 A');
   assert.equal(view.elements.get('PSOC_RING').textContent, '80.00 %');
   assert.equal(view.elements.get('sourceStatus').hidden, true);
-  assert.equal(view.elements.get('operationPermission').textContent, 'Enabled');
+  assert.equal(view.elements.get('operationPermission').textContent, 'ENABLED');
   assert.equal(view.elements.get('IPCK').textContent, '-1.23 A');
   view.context.Date.now = () => at + 7200000;
   advance(3100); view.run(data,'refreshAgeChips()');
@@ -1469,4 +1469,110 @@ test('geometry write needs a confirmed matching readback before it can show a ma
     }
     assert.equal(calls.length,outcome==='uncertain'?1:2);
   }
+});
+
+test('stale readbacks stay amber beside red drafts; uncertain writes stay explicit across polls', () => {
+  const view=dashboard(), data=settingsSnapshot();
+  const stamp=new Date().toISOString();
+  data.updated_at.PRMS=data.updated_at.PCFG=stamp;
+  data.telemetry.PCFG={known:true,cell:314,series:16,parallel:6,pack:1884};
+  data.profile.features.pack_config=true;
+  const advance=clock(view,Date.parse(stamp));
+  view.run(data);
+  view.run(data,'$("limitCNAM").value="180"; state.protection.edited.add("cnam"); $("parallelInput").value="5"; state.configEdited.add("parallelInput")');
+  advance(60000); view.run(data,'refreshAgeChips()');
+  const fields=[['deviceCNAM','limitCNAM'],['geometry-parallel','parallelInput']];
+  for(const [box,input] of fields){
+    const read=view.elements.get(box);
+    assert.match(read.textContent,/Unsent.*Stale/);
+    assert.ok('data-stale' in read.attributes);
+    assert.ok(!('data-unsent' in read.attributes) && !('data-match' in read.attributes));
+    assert.ok('data-unsent' in view.elements.get(input).attributes);
+  }
+  view.run(data,'state.geometryUnverified=true; state.protection.unresolved.add("cnam"); refreshAgeChips()');
+  for(const [box] of fields){
+    const read=view.elements.get(box);
+    assert.match(read.textContent,/Unverified edit.*Stale/);
+    assert.ok('data-unsent' in read.attributes && !('data-stale' in read.attributes));
+  }
+  data.telemetry.PCFG={known:true,cell:300,series:16,parallel:5,pack:1500};
+  data.updated_at.PCFG=new Date(Date.parse(stamp)+60000).toISOString();
+  view.run(data,'receiveSnapshot(snapshot)');
+  assert.equal(view.elements.get('cellCapacityInput').value,'300');
+  assert.equal(view.elements.get('parallelInput').value,'5');
+  assert.match(view.elements.get('geometry-parallel').textContent,/Unverified edit · Currently: 5/);
+  assert.ok(!('data-match' in view.elements.get('geometry-parallel').attributes));
+});
+
+test('hard cutoff lines follow BMS voltages independently of draft taper thresholds', () => {
+  const view=dashboard(), data=settingsSnapshot();
+  data.telemetry.PRMS.clcv=3020; data.telemetry.PRMS.chcv=3580;
+  view.run(data);
+  const chart=view.elements.get('limitChart');
+  chart.clientWidth=238; chart.clientHeight=410;
+  const check=()=>{
+    const lines=chart.children.filter(el=>el.tag==='line' && el.attributes.class==='hard-cutoff-line');
+    assert.equal(lines.length,2);
+    for(const [i,mv] of [3020,3580].entries()){
+      const pos=38+(mv-2900)/800*(238-12-38), coords=lines[i].attributes;
+      assert.equal(Number(coords.x1),pos); assert.equal(Number(coords.x2),pos);
+      assert.equal(Number(coords.y1),44); assert.equal(Number(coords.y2),370);
+    }
+    assert.equal(view.elements.get('cutoffValues').textContent,'Low 3.020 V · High 3.580 V');
+  };
+  view.run(data,'renderProtection(snapshot)'); check();
+  view.run(data,'$("limitSLCV").value="3.100"; state.protection.edited.add("slcv"); renderProtection(snapshot)'); check();
+  view.run(data,'$("limitSLCV").value=""; renderProtection(snapshot)');
+  assert.equal(chart.children.length,0);
+  assert.equal(view.elements.get('curveZones').hidden,true);
+});
+
+test('master button sends only the displayed eligible operation on an explicit click', async () => {
+  const view=dashboard(), data=v1Snapshot(), at=Date.now(), advance=clock(view,at);
+  data.profile.features.operation=true;
+  data.command_control.capabilities.push('txn_oper');
+  data.derived.operation={permission:0, valid_until:new Date(at+6000).toISOString(),
+    enable_until:new Date(at+4000).toISOString()};
+  const calls=[];
+  view.context.submit=(command,read)=>calls.push([command,read]);
+  view.run(data,'sendPackCommand=submit; state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  const button=view.elements.get('operationToggle');
+  const click=()=>vm.runInContext('submitMasterEnable()',view.context);
+  assert.equal(button.textContent,'Enable Operation'); assert.deepEqual(calls,[]);
+  advance(4000); await click(); assert.deepEqual(calls,[]);
+  advance(2000); await click(); // A previously displayed Enable cannot turn into a Disable on this click.
+  assert.deepEqual(calls,[]); assert.equal(button.textContent,'Disable Operation');
+  assert.equal(view.elements.get('operationPermission').textContent,'Unavailable');
+  await click(); assert.deepEqual(calls.pop(),['SET+OPER=0','GET+OPER']);
+  for(const permission of [0,1]) {
+    data.derived.operation={permission, valid_until:new Date(at+12000).toISOString(),enable_until:new Date(at+12000).toISOString()};
+    view.run(data); assert.equal(button.textContent,permission?'Disable Operation':'Enable Operation');
+    await click(); assert.deepEqual(calls.pop(),['SET+OPER='+(1-permission),'GET+OPER']);
+  }
+  view.run(data,'state.configBusy=true; state.operationPending="Disabling…"; applyPermissions()');
+  assert.equal(button.disabled,true); assert.equal(button.textContent,'Disabling…');
+  await click(); assert.deepEqual(calls,[]);
+  view.run(data,'state.configBusy=false; state.operationPending=null; state.auth.role="viewer"; applyPermissions()');
+  await click(); assert.deepEqual(calls,[]);
+});
+
+test('cell voltage plot draws nine fixed volt ticks, marks clipped readings and preserves their millivolt precision', () => {
+  const view=dashboard(), data=snapshot();
+  data.derived.cells=[2801,3303,3759,3900].map((millivolts,i)=>({index:i+1, millivolts, stale:i===3}));
+  view.run(data);
+  const canvas=view.elements.get('voltageChart'), overflow=view.elements.get('cellVoltageOverflow');
+  assert.equal(overflow.textContent,'Outside scale · C1: 2.801 V · C3: 3.759 V');
+  assert.match(canvas.attributes['aria-label'],/C2: 3.303 V.*C4: Unavailable/);
+  const labels=[],tips=[];
+  const ctx=new Proxy({fillText:(text)=>labels.push(text), moveTo:(x,y)=>tips.push(y)},{
+    get:(obj,key)=>obj[key]??(()=>{})
+  });
+  canvas.getContext=()=>ctx;
+  canvas.getBoundingClientRect=()=>({width:640,height:260});
+  view.context.getComputedStyle=()=>({getPropertyValue:()=> '#ffffff'});
+  view.run(data,'paintCellBars($("voltageChart"), [2801,3303,3759,null], cellVoltageChart)');
+  assert.deepEqual(labels.filter(t=>/^\d\.\d$/.test(t)),['2.9','3.0','3.1','3.2','3.3','3.4','3.5','3.6','3.7']);
+  assert.ok(tips.includes(22) && tips.includes(214));
+  for(const c of data.derived.cells) c.stale=true;
+  view.run(data); assert.equal(overflow.hidden,true); assert.equal(overflow.textContent,'');
 });

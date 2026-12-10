@@ -5,7 +5,7 @@ const state = {
   logBaseline: [], loginBusy: false, logoutPending: null,
   latest: null, snapshotClock: null,
   currentHold: null, currentPlotReceipts: null,
-  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), geometryUnverified: false,
+  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), geometryUnverified: false, operationPending: null,
   viewLog: null,
   heatmapHover: null,
   lastTempUpdatedAt: null,
@@ -265,7 +265,6 @@ function renderProfile(snapshot) {
   const operation = snapshot.derived?.operation;
   const live = snapshot.connection?.verified === true && snapshot.connection.connected && !snapshot.connection.disconnecting;
   const current = until => live && snapshotNow(snapshot) < Date.parse(until);
-  const permission = current(operation?.valid_until) ? operation.permission : null;
   for (const key of ["CCLA", "DCLA"]) {
     const at = Date.parse(snapshot.updated_at?.[key]);
     const elapsed = receiptAge(snapshot, snapshot.updated_at?.[key]);
@@ -276,7 +275,7 @@ function renderProfile(snapshot) {
       ? "Unavailable" : formatValue(value, units[key]);
   }
   $("operationSettings").hidden = !features.operation;
-  $("operationPermission").textContent = permission === 1 ? "Enabled" : permission === 0 ? "Inhibited" : "Unavailable";
+  renderMasterEnable(snapshot);
   $("canDiagnostics").hidden = !features.can2_diagnostics;
   const diag = current(operation?.can2_valid_until) ? operation.can2 : null;
   $("canRegisters").textContent = diag ? Object.entries(diag).map(([key, value]) => `${key}=${value}`).join(" · ") : "Unavailable";
@@ -298,6 +297,32 @@ function renderProfile(snapshot) {
   $("externalTemperature").hidden = features.temperature_source !== "external" || !Number.isFinite(configuredTemperature);
   $("victronTemperatureDefault").textContent = Number.isFinite(configuredTemperature) ? `${configuredTemperature} °C · Configured` : "";
   $("recoveryNote").textContent = "Review the current settings before allowing writes.";
+}
+
+function renderMasterEnable(snapshot) {
+  const live = snapshot?.connection?.connected === true && snapshot.connection.verified === true &&
+    !snapshot.connection.disconnecting && snapshot.command_control?.verified !== false;
+  const operation = snapshot?.derived?.operation;
+  const now = snapshotNow(snapshot);
+  const permission = live && now < Date.parse(operation?.valid_until) ? operation.permission : null;
+  const button = $("operationToggle");
+  const enable = permission === 0;
+  const authorized = state.auth?.authenticated && ["operator", "admin"].includes(state.auth.role) &&
+    live && state.bnode.enabled && controllerFeatures(snapshot).operation === true &&
+    snapshot.command_control?.capabilities?.includes("txn_oper");
+  $("operationPermission").textContent = permission === 1 ? "ENABLED" : enable ? "DISABLED" : "Unavailable";
+  button.textContent = state.operationPending || (enable ? "Enable Operation" : "Disable Operation");
+  button.dataset.commandValue = enable ? "1" : "0";
+  button.disabled = !authorized || state.configBusy || (enable &&
+    (snapshot.command_control.writes_paused || !(now < Date.parse(operation.enable_until))));
+}
+
+function submitMasterEnable() {
+  const button = $("operationToggle");
+  const displayed = button.dataset.commandValue;
+  renderMasterEnable(state.latest);
+  if (button.disabled || button.dataset.commandValue !== displayed) return;
+  return sendPackCommand("SET+OPER=" + displayed, "GET+OPER");
 }
 
 function applyPermissions() {
@@ -329,10 +354,7 @@ function applyPermissions() {
   for (const element of document.querySelectorAll('#directionForm select, #directionForm button')) element.disabled = !operator || !connected || paused || state.configBusy || !features.direction;
   $("applyGeometry").disabled = !operator || !connected || paused || state.configBusy || !features.pack_config || !geometryValid();
   $("applyDirection").disabled = !operator || !connected || paused || state.configBusy || !features.direction || !["0","1"].includes($("shuntDirection").value);
-  const operationControl = operator && connected && state.latest?.connection?.verified === true && !state.latest.connection.disconnecting
-    && features.operation === true && state.latest.command_control?.capabilities?.includes("txn_oper") && !state.configBusy;
-  $("enableOperation").disabled = !operationControl || paused || !(snapshotNow() < Date.parse(state.latest?.derived?.operation?.enable_until));
-  $("disableOperation").disabled = !operationControl;
+  renderMasterEnable(state.latest);
   $("refreshPorts").disabled = state.portsBusy;
   $("reconcile").disabled = !operator || !connected || state.recovery.busy;
   $("acknowledge").disabled = !operator || !connected || state.recovery.busy;
@@ -350,15 +372,21 @@ function clearAccount(message = "") {
   if (socket) socket.close();
   state.latest = null;
   state.snapshotClock = null;
+  $("cellVoltageOverflow").textContent = "";
+  $("cellVoltageOverflow").hidden = true;
+  $("voltageChart").setAttribute("aria-label", "Cell voltages");
   state.currentHold = null;
   state.currentPlotReceipts = null;
-  for (const [key] of geometryFields) {
+  for (const [key, inputId] of geometryFields) {
+    $(inputId).removeAttribute("data-unsent");
     const box = $("geometry-" + key);
     box.textContent = "";
+    box.removeAttribute("data-stale");
     box.removeAttribute("data-match");
     box.removeAttribute("data-unsent");
   }
   clearProtection();
+  state.operationPending = null;
   state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
   for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
   state.viewLog = null;
@@ -578,6 +606,12 @@ function normalizeTemperatureSeries(values) {
   return values.map((value) => Number.isFinite(value) ? value : null);
 }
 
+const cellVoltageChart = {
+  count: 16, min: 2.9, max: 3.7, tickCount: 8, unit: "V", decimals: 3,
+  transform: mv => Number.isInteger(mv) ? mv / 1000 : null,
+  xLabel: "Cell Number", yLabel: "Voltage", flashAt: state.voltageFlashAt,
+};
+
 function renderCharts(telemetry, cells, updatedAt = {}) {
   const cellValues = cells.map((cell) => cell.stale ? null : cell.millivolts);
   markVoltageFreshness(updatedAt.VCEL, cellValues);
@@ -585,17 +619,18 @@ function renderCharts(telemetry, cells, updatedAt = {}) {
   if (!cells.some(cell => !cell.stale && Number.isInteger(cell.millivolts) && cell.millivolts >= 500 && cell.millivolts <= 5000)) $("voltageAge").textContent = "No valid cells";
   renderAgeChip("tempAge", updatedAt.TEMP);
 
-  drawBarChart($("voltageChart"), cellValues, {
-    count: 16,
-    min: 2.8,
-    max: 3.8,
-    unit: "V",
-    transform: (mv) => (Number.isInteger(mv) ? mv / 1000 : null),
-    decimals: 3,
-    xLabel: "Cell Number",
-    yLabel: "Voltage",
-    flashAt: state.voltageFlashAt,
+  const readings = Array.from({length: cellVoltageChart.count}, (_, i) => {
+    const value = cellVoltageChart.transform(cellValues[i]);
+    return `C${i+1}: ${value === null ? "Unavailable" : value.toFixed(3) + " V"}`;
   });
+  const outside = readings.filter((_, i) => {
+    const v = cellVoltageChart.transform(cellValues[i]);
+    return v !== null && (v < cellVoltageChart.min || v > cellVoltageChart.max);
+  });
+  $("voltageChart").setAttribute("aria-label", "Cell voltages. " + readings.join(". "));
+  $("cellVoltageOverflow").hidden = !outside.length;
+  $("cellVoltageOverflow").textContent = outside.length ? "Outside scale · " + outside.join(" · ") : "";
+  drawBarChart($("voltageChart"), cellValues, cellVoltageChart);
 
   const temps = normalizeTemperatureSeries(telemetry.TEMP || []);
   markHeatmapFreshness(updatedAt.TEMP, temps);
@@ -650,17 +685,7 @@ function schedulePulseRedraw() {
     if (!state.latest) return;
     const telemetry = state.latest.telemetry || {};
     drawHeatmap($("tempHeatmap"), normalizeTemperatureSeries(telemetry.TEMP || []), state.heatmapHover);
-    drawBarChart($("voltageChart"), (state.latest.derived?.cells || []).map((cell) => cell.stale ? null : cell.millivolts), {
-      count: 16,
-      min: 2.8,
-      max: 3.8,
-      unit: "V",
-      transform: (mv) => (Number.isInteger(mv) ? mv / 1000 : null),
-      decimals: 3,
-      xLabel: "Cell Number",
-      yLabel: "Voltage",
-      flashAt: state.voltageFlashAt,
-    });
+    drawBarChart($("voltageChart"), (state.latest.derived?.cells || []).map(cell => cell.stale ? null : cell.millivolts), cellVoltageChart);
     if (hasActivePulse()) {
       state.pulseFrame = requestAnimationFrame(tick);
     }
@@ -704,8 +729,8 @@ function drawBarChart(canvas, values, options) {
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
 
-  for (let i = 0; i <= 4; i += 1) {
-    const value = min + ((max - min) * i) / 4;
+  for (let i = 0; i <= options.tickCount; i += 1) {
+    const value = min + ((max - min) * i) / options.tickCount;
     const y = pad.top + plotH - ((value - min) / (max - min)) * plotH;
     ctx.beginPath();
     ctx.moveTo(pad.left, y);
@@ -714,14 +739,6 @@ function drawBarChart(canvas, values, options) {
     ctx.fillText(value.toFixed(Math.abs(max - min) > 20 ? 0 : 1), pad.left - 8, y);
   }
 
-  const zeroY = pad.top + plotH - ((0 - min) / (max - min)) * plotH;
-  ctx.strokeStyle = css("--muted");
-  ctx.setLineDash([8, 8]);
-  ctx.beginPath();
-  ctx.moveTo(pad.left, zeroY);
-  ctx.lineTo(width - pad.right, zeroY);
-  ctx.stroke();
-  ctx.setLineDash([]);
 
   const barGap = Math.max(4, plotW / options.count * 0.38);
   const barW = Math.max(10, plotW / options.count - barGap);
@@ -740,18 +757,8 @@ function drawBarChart(canvas, values, options) {
     if (!Number.isFinite(value)) continue;
     const clamped = Math.max(min, Math.min(max, value));
     const y = pad.top + plotH - ((clamped - min) / (max - min)) * plotH;
-    const baseY = min < 0 && max > 0 ? zeroY : pad.top + plotH;
+    const baseY = pad.top + plotH;
     const held = options.held?.[i] === true;
-    if (value === 0) {
-      ctx.fillStyle = css(held ? "--muted" : "--bad");
-      ctx.fillRect(x, baseY - 2, barW, 3);
-      if (held) {
-        ctx.font = `12px ${fontFamily}`;
-        ctx.fillText(value.toFixed(options.decimals), x + barW / 2, baseY - 18);
-        ctx.fillText("held", x + barW / 2, baseY - 32);
-      }
-      continue;
-    }
     ctx.fillStyle = css(held ? "--muted" : "--chart-fill");
     ctx.fillRect(x, Math.min(y, baseY), barW, Math.max(2, Math.abs(baseY - y)));
     const pulse = pulseStrength(options.flashAt?.get(i));
@@ -761,6 +768,17 @@ function drawBarChart(canvas, values, options) {
     }
     ctx.fillStyle = css(held ? "--muted" : "--chart-blue");
     ctx.font = `12px ${fontFamily}`;
+    if (value < min || value > max) {
+      const tip = value < min ? baseY + 4 : y - 4;
+      const stem = value < min ? tip - 7 : tip + 7;
+      ctx.fillStyle = css("--bad");
+      ctx.beginPath();
+      ctx.moveTo(x + barW/2, tip);
+      ctx.lineTo(x + barW/2 - 4, stem);
+      ctx.lineTo(x + barW/2 + 4, stem);
+      ctx.closePath();
+      ctx.fill();
+    }
     if (i % valueLabelEvery === 0) ctx.fillText(value.toFixed(options.decimals), x + barW / 2, Math.min(y, baseY) - 18);
     if (held) ctx.fillText("held", x + barW / 2, Math.min(y, baseY) - 32);
   }
@@ -1617,11 +1635,12 @@ function clearProtection() {
     input.removeAttribute("data-unsent");
     const note = $("device" + key.toUpperCase());
     note.textContent = "";
+    note.removeAttribute("data-stale");
     note.removeAttribute("data-match");
     note.removeAttribute("data-unsent");
   }
   $("protectionReceipt").textContent = $("protectionResult").textContent = "";
-  for (const id of ["chargeZone","dischargeZone","normalZone","limitChartStatus"]) $(id).textContent = "";
+  for (const id of ["chargeZone","dischargeZone","normalZone","cutoffValues","limitChartStatus"]) $(id).textContent = "";
   $("curveZones").hidden = true;
   $("protectionPanel").hidden = true;
   $("protectionChanges").replaceChildren();
@@ -1683,6 +1702,7 @@ function renderLimitPreview(params, invalidDraft = false) {
   $("dischargeZone").textContent = range(p.clcv, p.slcv);
   $("normalZone").textContent = range(p.slcv, p.shcv);
   $("chargeZone").textContent = range(p.shcv, p.chcv);
+  $("cutoffValues").textContent = `Low ${(p.clcv/1000).toFixed(3)} V · High ${(p.chcv/1000).toFixed(3)} V`;
   const max = 300;
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
   const left = 38, right = width - 12, top = 44, bottom = height - 40;
@@ -1723,6 +1743,9 @@ function renderLimitPreview(params, invalidDraft = false) {
       if (amps !== prev) { path += `H${x(mv).toFixed(2)}V${y(amps).toFixed(2)}`; prev = amps; }
     }
     svgPart(svg, "path", {d:path+"H"+right, class:"limit-line "+key+"-line"});
+  }
+  for (const cutoff of [p.clcv, p.chcv]) {
+    if (cutoff >= minMv && cutoff <= maxMv) line(x(cutoff), top, x(cutoff), bottom, "hard-cutoff-line");
   }
   for (let mv = minMv; mv <= maxMv; mv += 100) {
     line(x(mv), bottom, x(mv), bottom+5, "grid-line");
@@ -1794,8 +1817,10 @@ function renderProtection(snapshot) {
     const unsent = !!(different || invalid || unresolved || confirmedDraft);
     input.toggleAttribute("data-unsent", unsent);
     input.setAttribute("aria-invalid", invalid ? "true" : "false");
-    note.toggleAttribute("data-unsent", unsent);
     const read = atomic ? receipt : protectionReceipt(snapshot, id);
+    const stale = !unresolved && !confirmedDraft && Number.isInteger(value) && read.label === "Stale";
+    note.toggleAttribute("data-stale", stale);
+    note.toggleAttribute("data-unsent", unsent && !stale);
     note.toggleAttribute("data-match", read.current && Number.isInteger(value) &&
       entered === Number(displayLimit(key, value)) && !unsent && !editor.busy &&
       !actual?.fault && snapshot.telemetry?.SOUR?.settings_fault !== true && snapshot.derived?.integration?.settings_fault !== true && !snapshot.command_control?.writes_paused);
@@ -1995,7 +2020,10 @@ function renderPackPreview(snapshot = state.latest) {
     const equal = known && input.value !== "" && Number(input.value) === config[key];
     const dirty = edited && (!equal || !valid);
     const status = state.geometryUnverified ? (state.configBusy ? "Checking readback" : "Unverified edit") : dirty ? "Unsent" : "";
-    note.toggleAttribute("data-unsent", !!status);
+    const stale = !state.geometryUnverified && known && read.label === "Stale";
+    input.toggleAttribute("data-unsent", dirty || (edited && state.geometryUnverified));
+    note.toggleAttribute("data-stale", stale);
+    note.toggleAttribute("data-unsent", !!status && !stale);
     note.toggleAttribute("data-match", equal && valid && read.current && !status && !state.configBusy &&
       !snapshot.command_control?.writes_paused && snapshot.telemetry?.SOUR?.settings_fault !== true && snapshot.derived?.integration?.settings_fault !== true);
     note.textContent = [status, "Currently: " + (known ? config[key] + (key === "cell" ? " Ah" : "") : "Unavailable"),
@@ -2011,6 +2039,8 @@ async function sendPackCommand(command, readback) {
   const controller = state.configDraftKey;
   const sequence = ++state.settingsRequest;
   const geometry = command.startsWith("SET+PCFG=");
+  if (command === "SET+OPER=1") state.operationPending = "Enabling…";
+  if (command === "SET+OPER=0") state.operationPending = "Disabling…";
   state.configBusy = true;
   if (geometry) { state.geometryUnverified = true; renderPackPreview(); }
   $("currentControlError").textContent = $("settingsResult").textContent = "";
@@ -2046,7 +2076,7 @@ async function sendPackCommand(command, readback) {
       $("currentControlError").textContent = error.message;
     }
   } finally {
-    if (epoch === state.sessionEpoch) { state.configBusy = false; if (state.latest) renderPackSettings(state.latest); applyPermissions(); }
+    if (epoch === state.sessionEpoch) { state.operationPending = null; state.configBusy = false; if (state.latest) renderPackSettings(state.latest); applyPermissions(); }
   }
 }
 
@@ -2193,8 +2223,7 @@ async function boot() {
     applyTheme();
   });
   setupHeatmapInteraction();
-  $("enableOperation").addEventListener("click", () => sendPackCommand("SET+OPER=1", "GET+OPER"));
-  $("disableOperation").addEventListener("click", () => sendPackCommand("SET+OPER=0", "GET+OPER"));
+  $("operationToggle").addEventListener("click", submitMasterEnable);
   $("readProtection").addEventListener("click", () => protectionAction("read"));
   $("protectionForm").addEventListener("submit", event => { event.preventDefault(); protectionAction("review"); });
   $("saveProtection").addEventListener("click", () => protectionAction("save"));

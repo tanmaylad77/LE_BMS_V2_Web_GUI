@@ -839,7 +839,6 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 .source-status { margin-bottom: 12px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 
 .pack-settings { display: grid; align-content: start; gap: 12px; }
-#operationSettings h3 { text-align: left; color: var(--text); }
 .geometry-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-items: end; }
 .geometry-form button { grid-column: 1 / -1; justify-self: start; }
 @media (max-width: 420px) { .geometry-form { grid-template-columns: minmax(0, 1fr); } }
@@ -891,7 +890,7 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 #page-settings .protection-fields legend { font-size: 1.16rem; font-weight: 700; }
 .protection-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 12px; }
 #protectionForm input[type="number"] { min-height: 46px; padding: 6px 10px; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
-#protectionForm input[data-unsent] { border-color: var(--bad); color: var(--bad); }
+#protectionForm input[data-unsent], #geometryForm input[data-unsent] { border-color: var(--bad); color: var(--bad); }
 .device-limit {
   display: block;
   min-width: 0;
@@ -912,6 +911,7 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
   background: color-mix(in srgb, var(--good) 20%, var(--panel));
 }
 .geometry-form .device-limit { margin-top: 0; }
+.device-limit[data-stale] { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 20%, var(--panel)); }
 .device-limit[data-unsent] { color: var(--bad); border-color: var(--bad); }
 #protectionForm, #protectionReview[open] { display: grid; gap: 16px; }
 #protectionReview {
@@ -958,6 +958,8 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 .limit-preview figcaption { font-weight: 600; }
 .limit-preview p { font-size: .85rem; margin: 4px 0; }
 #limitChart text, #currentChart text { fill: var(--text); font-family: inherit; }
+#limitChart .hard-cutoff-line { stroke: var(--bad); stroke-width: 2; }
+.hard-cutoffs::before { content: ""; display: inline-block; height: 1em; border-left: 2px solid var(--bad); margin-right: 6px; vertical-align: text-bottom; }
 #limitChart .grid-line, #currentChart .grid-line { stroke: var(--line); }
 #currentChart .held-mark { fill: var(--panel); stroke: var(--muted); stroke-dasharray: 3 2; }
 #currentChart .live-mark { fill: var(--chart-fill); }

@@ -36,7 +36,12 @@ class FirmwareProfile:
 
     @property
     def poll_keys(self) -> tuple[str, ...]:
-        return (*(("BCAP", "BORD", "BDBG") if self.capture_supported else ()), *self.operation_reads, *(("PRMS",) if self.protection_profile else ()))
+        return (
+            *(("BCAP", "BORD", "BDBG") if self.capture_supported else ()),
+            *self.operation_reads,
+            *(("PRMS",) if self.protection_profile else ()),
+            *(("PCFG",) if self.pack_config_supported else ()),
+        )
 
     @property
     def legacy_parameter_reads(self) -> tuple[str, ...]:

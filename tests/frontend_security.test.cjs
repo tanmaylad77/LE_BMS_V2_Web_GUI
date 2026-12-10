@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 function dashboard() {
   const elements = new Map(), controls = [], privateText = [], calls = [], timers = [];
-  const element = () => ({dataset:{}, removeAttribute() {}, textContent: '', children: [], value: '', disabled: false, style: {},
+  const element = () => ({dataset:{}, setAttribute() {}, removeAttribute() {}, textContent: '', children: [], value: '', disabled: false, style: {},
     appendChild(child) {this.children.push(child);}, replaceChildren() {this.children = [];}});
   const context = vm.createContext({localStorage: {getItem: () => null},
     setTimeout(fn, delay) {timers.push(delay); queueMicrotask(fn); return 1;}, clearTimeout() {},

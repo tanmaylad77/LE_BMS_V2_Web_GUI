@@ -1,6 +1,6 @@
 # Controller settings
 
-Open **Settings** on a verified controller to view its protection limits. The fields use volts per cell (three decimal places), amperes and whole degrees Celsius. The **Cell configuration** panel groups geometry and capacity. **State of charge** groups SoC and shunt direction. **Charge and discharge** holds the separate operating permission controls. Available controls follow controller capabilities. Settings shows a brief command result. **Debug → Actions** contains recent command outcomes and the write recovery controls.
+Open **Settings** on a verified controller to view its protection limits. The fields use volts per cell (three decimal places), amperes and whole degrees Celsius. The **Cell configuration** panel groups geometry and capacity. **State of charge** groups SoC and shunt direction. **MASTER ENABLE** shows the current operating status and one operator action. A fresh DISABLED status offers **Enable Operation** when the controller is ready. An ENABLED or unavailable status offers **Disable Operation** on a supported, verified connection. Available controls follow controller capabilities. Settings shows a brief command result. **Debug → Actions** contains recent command outcomes and the write recovery controls.
 
 | Setting | V1 | V2 |
 | --- | --- | --- |
@@ -15,20 +15,23 @@ Keep interface copy concise and operator-facing. Label controls and report outco
 
 ## Voltage-only preview
 
-The plot beside **Protection limits** updates as you edit. Its vertical axis stays at 0–300 A as limits change. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. The voltage axis spans 2.9–3.7 V with 0.1 V ticks. A dashed curve and diagonal hatching identify discharge. A solid curve and dotted taper region identify charge. The normal band has a plain fill. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
+The plot beside **Protection limits** updates as you edit. Its vertical axis stays at 0–300 A as limits change. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. The voltage axis spans 2.9–3.7 V with 0.1 V ticks. Red vertical lines mark the firmware’s reported low and high hard cutoffs within that range. The legend lists both voltages. A dashed curve and diagonal hatching identify discharge. A solid curve and dotted taper region identify charge. The normal band has a plain fill. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
 
 Invalid or incomplete proposals clear the curves. Editing the preview sends no command. A source comparison against Central’s compiled voltage policy covered 23,436 direction/voltage comparisons across 18 parameter sets, including adjacent thresholds and zero taper current.
 
 Under **Cell configuration**, each geometry input has its own BMS readback.
+The backend polls supported controllers for geometry every three seconds and
+shares each update with viewers and operators. A pending geometry read is
+allowed to finish before the next one starts.
 **Read from BMS** fetches the current geometry and preserves edits. Controllers
 with the older capacity-only interface retain **Read capacity**.
 
 ## Read, review and set protection limits
 
-1. **Read from BMS** refreshes the boxed device readings beneath the editable values. **Last Synced** shows the BMS read time. A green **Currently** box means the entered value matches a fresh verified reading. Stale, unavailable and unverified readings remain unhighlighted. The device value is what the controller reports from RAM. A storage fault is shown separately.
+1. **Read from BMS** refreshes the boxed device readings beneath the editable values. **Last Synced** shows the BMS read time. A green **Currently** box means the entered value matches a fresh verified reading. Amber **Stale** boxes identify readings at least 60 seconds old. An unsent input stays red beside an amber stale readback. An unresolved write keeps its red diagnostic and shows the age status in text. Unavailable values cannot show a match. The device value is what the controller reports from RAM. A storage fault is shown separately.
 2. Edit the desired values. A red field and **Unsent** or **Invalid edit** label identify a draft. Reads and telemetry refreshes preserve the draft. **Discard edits** copies the displayed device values back into the inputs.
 3. Select **Review changes** to read the device again and compare each current value with its proposed replacement. Review opens a modal dialog and sends only reads. It works while operation is enabled. Close or press Escape to return to the draft. Opening Review again reads the controller again. Editing a field or receiving a different settings revision requires another review.
-4. To apply the reviewed values, use **Disable operation** on controllers that support it. Wait for fresh inhibited permission and both zero current limits observed after the controller acknowledges Disable. Select **Set on device** in the review dialog. The dialog shows the pending status until the broker returns a result. Enabling operation afterward is a separate operator action.
+4. To apply the reviewed values, use **Disable Operation** on controllers that support it. Wait for fresh inhibited permission and both zero current limits observed after the controller acknowledges Disable. Select **Set on device** in the review dialog. The dialog shows the pending status until the broker returns a result. Enabling operation afterward is a separate operator action.
 
 The broker binds Set to the reviewed controller connection and expected settings revision. It checks operator access and safety conditions before handing off the write. Confirmation requires the correlated acknowledgement with verified RAM and NVS scopes, then a separate full matching settings readback at the new revision. A storage fault can be repaired by reviewing and setting the displayed valid values. A failed or uncertain write leaves the draft visible. An uncertain write also pauses further writes for recovery in Debug.
 
