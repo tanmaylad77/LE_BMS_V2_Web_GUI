@@ -415,3 +415,35 @@ All fifteen read-only live checks passed after deployment. The static update
 retained the backend process and serial session, unchanged BMS settings, trusted
 SoC, fresh cells/shunt and enabled 200/250 A limits. No controller settings or
 firmware were written. Notes and raw evidence remain privately on the Mac.
+
+### Audit repairs and native Windows verification — 10 December 2026
+
+Implementation `dbcbc7d176593d3259259b1aee440c9f994c5cd2` was deployed alongside
+Central `a8c7664f9633cee103b3c683b0061610a0ce5c9a`. Controller mutations carry the
+displayed context and are rechecked inside the serial write lock. Connection
+changes and recovery acknowledgement also bind their displayed context. Queued
+snapshots preserve their observations. SoC trust is independent of operating
+permission, and Enable uses negotiated controller readiness. Measured discharge
+current and power are negative. Missing/expired voltage and locks cannot appear
+healthy. See [the API contract](ACCESS_AND_COMMANDS.md#binding-an-operator-request-to-its-controller).
+
+All 317 host and 119 frontend tests passed, with nine Windows-specific host
+skips on macOS. Native Windows Edge checks passed for live values, controller
+binding in the request body, browser-only negative-current/power fixtures,
+partial pack voltage rejection, expired measurements/locks/SoC and no script
+errors. Dashboard, Settings and Debug had no overflow at 1440 and 320 px.
+These fixtures submitted no controller setting writes.
+
+The Debug regression passed actual wheel scrolling, frozen text and position
+after more than 100 live arrivals, tab return, keyboard Jump to latest, resumed
+following, manual bottom, Clear, and bounded 1440/768/320 px layouts. All 14 log
+checks and nine audit browser checks passed.
+
+The firmware deployment required a coordinated backend restart. All 17 final
+live integration checks passed with matching served assets, verified firmware,
+unchanged protection/geometry/direction, trusted SoC, fresh cells/current,
+enabled bounded limits and zero controller-reported CAN transmit errors.
+The normal Windows startup task was restored and remained running. Temporary
+inspection resources and transfers were removed; private evidence remains on
+the Mac. Receiver and physical V2 qualification are recorded separately by
+Central and were not established by these GUI checks.
