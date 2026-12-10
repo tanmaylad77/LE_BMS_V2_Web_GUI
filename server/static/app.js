@@ -5,7 +5,7 @@ const state = {
   logBaseline: [], loginBusy: false, logoutPending: null,
   latest: null, snapshotClock: null,
   currentHold: null, currentPlotReceipts: null,
-  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), packChecks: {}, socConfirmedAt: null, operationPending: null,
+  settingsRequest: 0, packRequests: 0, configDraftKey: null, configEdited: new Set(), packChecks: {}, socConfirmedAt: null, operationPending: null,
   logKeys: [], logAnchor: null, logScrollTop: 0,
   heatmapHover: null,
   lastTempUpdatedAt: null, packTemperatureSample: null,
@@ -226,11 +226,20 @@ function sourceStatus(snapshot, now = snapshotNow(snapshot)) {
     snapshot.telemetry?.SOUR && typeof snapshot.telemetry.SOUR === "object" ? snapshot.telemetry.SOUR : null;
 }
 
-function masterPermission(snapshot) {
+function masterStatus(snapshot) {
   const operation = snapshot?.derived?.operation;
   const live = snapshot?.connection?.connected === true && snapshot.connection.verified === true &&
     !snapshot.connection.disconnecting && snapshot.command_control?.verified !== false;
-  return live && snapshotNow(snapshot) < Date.parse(operation?.valid_until) ? operation.permission : null;
+  if (!live || !(snapshotNow(snapshot) < Date.parse(operation?.valid_until))) return "Unavailable";
+  if (controllerFeatures(snapshot).can2_auto_recover) {
+    if (operation.recovery_pending === true) return operation.permission === 0 ? "RECOVERING" : "Unavailable";
+    if (operation.recovery_pending !== false) return "Unavailable";
+  }
+  return operation.permission === 1 ? "ENABLED" : operation.permission === 0 ? "DISABLED" : "Unavailable";
+}
+
+function recoveryBlocksSettings(snapshot, master = masterStatus(snapshot)) {
+  return controllerFeatures(snapshot).can2_auto_recover && (master === "RECOVERING" || master === "Unavailable");
 }
 
 const masterHoldLabels = {
@@ -240,8 +249,8 @@ const masterHoldLabels = {
   can2: "CAN2 transmit fault", can2_arbitration: "CAN2 arbitration", encoding: "CAN encoding fault",
 };
 
-function masterHoldLabel(snapshot, permission) {
-  if (permission !== 0 || !snapshot.command_control?.capabilities?.includes("operate_hold_reason")) return "";
+function masterHoldLabel(snapshot, status) {
+  if ((status !== "DISABLED" && status !== "RECOVERING") || !snapshot.command_control?.capabilities?.includes("operate_hold_reason")) return "";
   const cause = sourceStatus(snapshot)?.ohold;
   return Object.hasOwn(masterHoldLabels, cause) ? masterHoldLabels[cause] : "";
 }
@@ -274,12 +283,13 @@ function renderProfile(snapshot) {
   $("svalChip").style.color = color;
   $("PSOC_RING").textContent = formatValue(percent, "%");
   $("socRing").style.setProperty("--soc-fill", `${percent ?? 0}%`);
-  const permission = masterPermission(snapshot);
-  const hold = masterHoldLabel(snapshot, permission);
+  const status = masterStatus(snapshot);
+  const hold = masterHoldLabel(snapshot, status);
   const masterOff = hold ? "Master enable is off · " + hold : "Master enable is off";
   const limitStatus = fault === true ? "Settings fault" :
     !source ? "Controller status unavailable" : source.settings_fault !== false ? "Settings status unavailable" :
-    features.operation ? (permission === 0 ? masterOff : permission === 1 ? "" : "Master status unavailable") :
+    features.operation ? (status === "RECOVERING" ? "Waiting for stable CAN communication" :
+      status === "DISABLED" ? masterOff : status === "ENABLED" ? "" : "Master status unavailable") :
     !source.commissioned ? "Charge and discharge inhibited" : "";
   $("sourceStatus").hidden = !features.source_status || !limitStatus;
   $("sourceStatus").textContent = limitStatus;
@@ -326,24 +336,27 @@ function renderMasterEnable(snapshot) {
     !snapshot.connection.disconnecting && snapshot.command_control?.verified !== false;
   const operation = snapshot?.derived?.operation;
   const now = snapshotNow(snapshot);
-  const permission = masterPermission(snapshot);
+  const master = masterStatus(snapshot);
+  const recovering = master === "RECOVERING";
   const button = $("operationToggle");
-  const enable = permission === 0;
+  const enable = master === "DISABLED";
   const authorized = state.auth?.authenticated && ["operator", "admin"].includes(state.auth.role) &&
     live && state.bnode.enabled && controllerFeatures(snapshot).operation === true &&
     snapshot.command_control?.capabilities?.includes("txn_oper");
-  const known = !state.operationPending && (permission === 1 || enable);
+  const cancelRecovery = recovering && state.operationPending !== "Disabling…";
+  const pendingLabel = cancelRecovery ? null : state.operationPending;
+  const known = !pendingLabel && master !== "Unavailable";
   const status = $("operationPermission"), hint = $("operationHint");
-  status.textContent = state.operationPending || (permission === 1 ? "ENABLED" : enable ? "DISABLED" : "Unavailable");
+  status.textContent = pendingLabel || master;
   const reason = $("operationHold");
-  reason.textContent = known ? masterHoldLabel(snapshot, permission) : "";
+  reason.textContent = known ? masterHoldLabel(snapshot, master) : "";
   reason.hidden = !reason.textContent;
-  status.style.color = !known ? "var(--muted)" : enable ? "var(--bad)" : "var(--good)";
-  hint.textContent = !known ? "" : enable ? "Edit settings below" : "To alter settings first disable here";
+  status.style.color = !known ? "var(--muted)" : recovering ? "var(--warn)" : enable ? "var(--bad)" : "var(--good)";
+  hint.textContent = !known ? "" : recovering ? "Disable Operation cancels recovery." : enable ? "Edit settings below" : "To alter settings first disable here";
   hint.style.color = !known ? "var(--muted)" : enable ? "var(--good)" : "var(--bad)";
-  button.textContent = state.operationPending || (enable ? "Enable Operation" : "Disable Operation");
+  button.textContent = pendingLabel || (enable ? "Enable Operation" : "Disable Operation");
   button.dataset.commandValue = enable ? "1" : "0";
-  button.disabled = !authorized || state.configBusy || (enable &&
+  button.disabled = !authorized || (state.packRequests > 0 && !cancelRecovery) || (enable &&
     (snapshot.command_control.writes_paused || !(now < Date.parse(operation.enable_until))));
 }
 
@@ -361,15 +374,16 @@ function applyPermissions() {
   const connected = state.latest?.connection?.connected === true && state.bnode.enabled && state.latest?.command_control?.verified !== false;
   const features = controllerFeatures();
   const paused = state.latest?.command_control?.writes_paused === true;
+  const settingsBlocked = paused || recoveryBlocksSettings(state.latest);
   const supportsWrite = key => state.latest?.command_control?.capabilities === undefined || state.latest.command_control.capabilities.includes(`txn_${key.toLowerCase()}`);
   const canAnchor = supportsWrite("PSOC");
   $("socForm").hidden = !canAnchor;
-  for (const key of ["CAPA", "PSOC"]) for (const element of document.querySelectorAll(key === "CAPA" ? "#capacityForm input, #capacityForm button" : "#socForm input, #socForm button")) element.disabled = !operator || !connected || paused || !supportsWrite(key) || (key === "CAPA" && state.configBusy);
+  for (const key of ["CAPA", "PSOC"]) for (const element of document.querySelectorAll(key === "CAPA" ? "#capacityForm input, #capacityForm button" : "#socForm input, #socForm button")) element.disabled = !operator || !connected || settingsBlocked || !supportsWrite(key) || (key === "CAPA" && state.packRequests > 0);
   for (const element of document.querySelectorAll("[data-command], #commandForm input, #commandForm button, #refreshCapture")) element.disabled = !operator || !connected || element.dataset?.command && state.latest?.profile?.commands && !state.latest.profile.commands.includes(element.dataset.command);
   for (const element of document.querySelectorAll("#connect, #manualPort, #portSelect")) element.disabled = !operator || state.connectionBusy || state.latest?.connection?.disconnecting === true;
   $("disconnect").disabled = !operator || state.connectionBusy;
   $("readRtc").disabled = !operator || !connected || !features.rtc || state.rtc.busy;
-  $("setRtc").disabled = !operator || !connected || !features.rtc || paused || state.rtc.busy || !supportsWrite("RTCT");
+  $("setRtc").disabled = !operator || !connected || !features.rtc || settingsBlocked || state.rtc.busy || !supportsWrite("RTCT");
   const capture = state.latest?.derived?.b_node?.capture || {};
   const statusAge = receiptAge(state.latest, capture.status_at || state.latest?.updated_at?.BCAP);
   const statusAt = state.latest?.updated_at?.BCAP;
@@ -377,13 +391,13 @@ function applyPermissions() {
   const freshIdle = currentConnection && capture.active === false && capture.live_count === 16 && statusAge >= 0 && statusAge <= 6000 && (!capture.error_at || new Date(capture.status_at).getTime() >= new Date(capture.error_at).getTime());
   for (const element of document.querySelectorAll('[data-action]')) {
     const write = ["start_capture", "stop_capture", "clear_order"].includes(element.dataset.action);
-    element.disabled = !operator || !connected || !features.capture || state.bnode.actionBusy || write && paused || element.dataset.action === "start_capture" && !freshIdle;
+    element.disabled = !operator || !connected || !features.capture || state.bnode.actionBusy || write && settingsBlocked || element.dataset.action === "start_capture" && !freshIdle;
   }
   $("refreshCapture").disabled = !operator || !connected || !features.capture;
-  for (const element of document.querySelectorAll('#geometryForm input, #geometryForm button')) element.disabled = !operator || !connected || paused || state.configBusy || !features.pack_config;
-  for (const element of document.querySelectorAll('#directionForm select, #directionForm button')) element.disabled = !operator || !connected || paused || state.configBusy || !features.direction;
-  $("applyGeometry").disabled = !operator || !connected || paused || state.configBusy || !features.pack_config || !geometryValid();
-  $("applyDirection").disabled = !operator || !connected || paused || state.configBusy || !features.direction || !["0","1"].includes($("shuntDirection").value);
+  for (const element of document.querySelectorAll('#geometryForm input, #geometryForm button')) element.disabled = !operator || !connected || settingsBlocked || state.packRequests || !features.pack_config;
+  for (const element of document.querySelectorAll('#directionForm select, #directionForm button')) element.disabled = !operator || !connected || settingsBlocked || state.packRequests || !features.direction;
+  $("applyGeometry").disabled = !operator || !connected || settingsBlocked || state.packRequests || !features.pack_config || !geometryValid();
+  $("applyDirection").disabled = !operator || !connected || settingsBlocked || state.packRequests || !features.direction || !["0","1"].includes($("shuntDirection").value);
   renderMasterEnable(state.latest);
   $("refreshPorts").disabled = state.portsBusy;
   $("reconcile").disabled = !operator || !connected || state.recovery.busy;
@@ -424,7 +438,7 @@ function clearAccount(message = "") {
   state.packChecks = {}; state.socConfirmedAt = null;
   clearProtection();
   state.operationPending = null;
-  state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
+  state.packRequests = 0; state.configDraftKey = null; state.configEdited.clear();
   for (const id of ["cellCapacityInput", "parallelInput", "capacityInput", "shuntDirection", "socInput"]) $(id).value = "";
   state.logKeys = [];
   state.logAnchor = null;
@@ -1874,7 +1888,7 @@ const limitAxes = {minMv:2900, maxMv:3700, maxAmps:300, left:38, right:12, top:4
 
 function graphDraft() {
   const snapshot = state.latest, actual = snapshot?.telemetry?.PRMS, editor = state.protection;
-  if (!actual || !editor || editor.busy || editor.review || !state.auth?.authenticated ||
+  if (!actual || !editor || editor.busy || editor.review || recoveryBlocksSettings(snapshot) || !state.auth?.authenticated ||
       !["admin","operator"].includes(state.auth.role) || !snapshot.connection?.verified ||
       !snapshot.connection.connected || snapshot.connection.disconnecting ||
       controllerFeatures(snapshot).protection !== actual.profile || !protectionReceipt(snapshot, "PRMS").current) return null;
@@ -2094,8 +2108,11 @@ function renderProtection(snapshot) {
     fieldset.disabled = fieldset.hidden = schema !== "v2";
   }
   const operator = state.auth?.authenticated && ["operator", "admin"].includes(state.auth.role);
-  const canEdit = atomic && operator && !!actual && !editor.busy;
-  if (!operator) editor.review = null;
+  const master = masterStatus(snapshot);
+  const recoveryBlock = recoveryBlocksSettings(snapshot, master);
+  const canEdit = atomic && operator && !!actual && !editor.busy && !recoveryBlock;
+  if (recoveryBlock && editor.reviewingBaseline) editor.reviewSuperseded = true;
+  if (!operator || recoveryBlock) editor.review = null;
   for (const key of Object.keys(limitFields)) {
     const input = $("limit" + key.toUpperCase());
     input.disabled = !canEdit || !protectionKeys(schema).includes(key);
@@ -2153,7 +2170,8 @@ function renderProtection(snapshot) {
   const operation = snapshot.derived?.operation;
   const enabled = operation?.permission === 1 && snapshotNow(snapshot) < Date.parse(operation.valid_until);
   const fresh = snapshotNow(snapshot) < Date.parse(snapshot.derived?.protection_save_until);
-  const block = paused ? "Writes paused. Review controller state in Debug." :
+  const block = recoveryBlock ? (master === "RECOVERING" ? "Disable operation before reviewing settings." : "Wait for current operation status.") :
+    paused ? "Writes paused. Review controller state in Debug." :
     !snapshot.command_control?.controller_context ? "Reconnect and review device settings." :
     !receipt.current || !actual ? "Read current device settings before setting limits." :
     actual.rev >= 0xffffffff ? "Settings revision exhausted." :
@@ -2171,7 +2189,7 @@ function renderProtection(snapshot) {
   $("protectionBlock").textContent = editor.review ? (enabled ? "Disable operation before setting limits." : block) : "";
   syncProtectionDialog(!!editor.review);
   $("saveProtection").disabled = !canEdit || !editor.review || !!block;
-  const status = !atomic ? "Read-only controller settings." : !actual ? "Waiting for controller settings." :
+  const status = recoveryBlock && editor.edited.size ? block : !atomic ? "Read-only controller settings." : !actual ? "Waiting for controller settings." :
     actual.fault ? "Device reports a settings storage fault." : "";
   const hint = editor.busy ? "" : draft.error && editor.edited.size ? draft.error : "";
   $("protectionStatus").textContent = [status, editor.message, hint].filter(Boolean).join(" ");
@@ -2293,7 +2311,7 @@ function renderPackSettings(snapshot) {
     connection.last_connected_at, snapshot.command_control?.generation, snapshot.command_control?.controller_context, snapshot.profile?.name]);
   if (state.configDraftKey !== draftKey) {
     state.configDraftKey = draftKey;
-    state.configBusy = false;
+    state.packRequests = 0;
     state.operationPending = null;
     $("settingsResult").textContent = $("currentControlError").textContent = "";
     state.configEdited.clear();
@@ -2342,7 +2360,7 @@ function renderPackPreview(snapshot = state.latest) {
     input.toggleAttribute("data-unsent", dirty || (edited && !!state.packChecks.PCFG));
     note.toggleAttribute("data-stale", stale);
     note.toggleAttribute("data-unsent", !!status && !stale);
-    note.toggleAttribute("data-match", equal && valid && read.current && !status && !state.configBusy && healthy);
+    note.toggleAttribute("data-match", equal && valid && read.current && !status && !state.packRequests && healthy);
     note.textContent = [status, "Currently: " + (known ? config[key] + (key === "cell" ? " Ah" : "") : "Unavailable"),
       known && !read.current ? read.label : ""].filter(Boolean).join(" · ");
   }
@@ -2411,16 +2429,18 @@ function renderCurrentBox(id, value, read, dirty, check, healthy, qualification 
 }
 
 async function sendPackCommand(command, readback) {
-  if (state.configBusy) return;
+  const cancelRecovery = command === "SET+OPER=0" && masterStatus(state.latest) === "RECOVERING" &&
+    state.operationPending !== "Disabling…";
+  if (state.packRequests && !cancelRecovery) return;
   const epoch = state.sessionEpoch;
   const controller = state.configDraftKey;
   const sequence = ++state.settingsRequest;
   const key = readback.slice(4);
   const check = ["SDIR", "PCFG", "CAPA"].includes(key);
   const previousCheck = state.packChecks[key];
-  if (command === "SET+OPER=1") state.operationPending = "Enabling…";
-  if (command === "SET+OPER=0") state.operationPending = "Disabling…";
-  state.configBusy = true;
+  const pendingLabel = command === "SET+OPER=1" ? "Enabling…" : command === "SET+OPER=0" ? "Disabling…" : null;
+  if (pendingLabel) state.operationPending = pendingLabel;
+  state.packRequests++;
   if (check) { state.packChecks[key] = "Checking readback"; renderPackPreview(); }
   $("currentControlError").textContent = $("settingsResult").textContent = "";
   applyPermissions();
@@ -2466,7 +2486,12 @@ async function sendPackCommand(command, readback) {
       $("currentControlError").textContent = error.message;
     }
   } finally {
-    if (epoch === state.sessionEpoch && controller === state.configDraftKey) { state.operationPending = null; state.configBusy = false; if (state.latest) renderPackSettings(state.latest); applyPermissions(); }
+    if (epoch === state.sessionEpoch && controller === state.configDraftKey) {
+      if (pendingLabel === state.operationPending) state.operationPending = null;
+      state.packRequests--;
+      if (state.latest) renderPackSettings(state.latest);
+      applyPermissions();
+    }
   }
 }
 
@@ -2509,7 +2534,7 @@ async function sendCurrentCommand(command, fromSettings = true) {
       if (controller !== state.configDraftKey) return;
       if (protectionReceipt(state.latest, key, key === "PSOC" ? 6000 : 60000).current && !state.latest.command_control?.writes_paused &&
           (key !== "PSOC" || state.packChecks.PSOC === "Unverified edit") &&
-          (key !== "PCFG" || state.latest.telemetry?.PCFG?.known) && !state.configBusy) {
+          (key !== "PCFG" || state.latest.telemetry?.PCFG?.known) && !state.packRequests) {
         delete state.packChecks[key];
         renderPackPreview();
       }

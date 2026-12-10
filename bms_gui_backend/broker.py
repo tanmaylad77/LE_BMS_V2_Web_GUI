@@ -129,6 +129,12 @@ class Broker:
                 return None
         if self.blocked:
             return 'Writes paused: read current state and explicitly acknowledge the uncertain outcome.'
+        if self.hub.state.profile.can2_auto_recover:
+            pending = self.hub.state.operation_status()['recovery_pending']
+            if pending is True:
+                return 'Disable operation to cancel CAN recovery before writing settings.'
+            if pending is None:
+                return 'Wait for fresh operation and CAN recovery status before writing.'
         if command.startswith('SET+PRMS='):
             proposal = parse_payload(command.partition('=')[2])
             state = self.hub.state
@@ -244,6 +250,11 @@ class Broker:
                 if cmd == 'SET+OPER=0' and ack['status'] == 'applied':
                     # A zero received while Disable was in flight predates confirmed inhibition.
                     self.hub.state.forget('CCLA', 'DCLA')
+                    if self.hub.state.profile.can2_auto_recover:
+                        # OPER=0 alone cannot distinguish pending recovery from manual inhibition.
+                        self.hub.state.forget('SOUR', 'OPER')
+                        self.observed.pop('SOUR', None)
+                        self.observed.pop('OPER', None)
                 op['persistence'] = ack['nvs']
                 op['scopes'] = {key: ack[key] for key in ('ram', 'rtc', 'nvs')}
                 detail = f"{ack['status']}: RAM {ack['ram']}; RTC {ack['rtc']}; NVS {ack['nvs']}; value {ack['value']}; {ack['reason']}."

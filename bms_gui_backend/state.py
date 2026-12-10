@@ -156,7 +156,7 @@ class BmsState:
         deadlines = [self.fresh_until("PRMS", 60)]
         if self.profile.operation_supported:
             operation = self.operation_status()
-            if operation["permission"] != 0:
+            if operation["permission"] != 0 or operation["recovery_pending"] is True:
                 return None
             deadlines.append(operation["valid_until"])
         else:
@@ -178,11 +178,15 @@ class BmsState:
         diag = self.telemetry.get('C2DG') if diag_until else None
         permission = self.telemetry.get('OPER') if oper_until else None
         # Polls can straddle a permission change. Conflicting reports are inconclusive.
-        if (permission == 1 and (not source or source['settings_fault'] is not False)
+        if (self.profile.can2_auto_recover and (not source or not self.profile.matches_source(source))
+                or permission == 1 and (not source or source['settings_fault'] is not False)
                 or source and permission is not None and (bool(permission) != source['commissioned']
                     or self.profile.operate_hold_reason and bool(permission) != (source['ohold'] == 'none'))):
             permission = None
-        ready = (permission == 0 and source and not source['commissioned'] and source['settings_fault'] is False
+        recovery_pending = None
+        if self.profile.can2_auto_recover and permission is not None:
+            recovery_pending = source['orecovery'] == 'pending'
+        ready = (permission == 0 and not recovery_pending and source and not source['commissioned'] and source['settings_fault'] is False
                  and source['cfresh'] and source['vfresh'] and source['can2'])
         deadlines = [oper_until, source_until]
         if self.profile.operate_readiness:
@@ -198,7 +202,10 @@ class BmsState:
         if self.profile.can2_diagnostics_supported:
             ready = ready and diag and diag['init'] and diag['batch'] and diag['zero']
             deadlines.append(diag_until)
-        return {'permission': permission, 'valid_until': min(oper_until, source_until) if permission == 1 else oper_until,
+        valid_until = oper_until if permission is not None else None
+        if valid_until and (self.profile.can2_auto_recover or permission == 1):
+            valid_until = min(valid_until, source_until)
+        return {'permission': permission, 'recovery_pending': recovery_pending, 'valid_until': valid_until,
                 'enable_until': min(deadlines) if ready else None,
                 'can2': diag, 'can2_valid_until': diag_until}
 

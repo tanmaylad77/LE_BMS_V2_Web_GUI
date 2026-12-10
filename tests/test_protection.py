@@ -238,3 +238,85 @@ def test_set_requires_both_zero_limits_after_applied_disable_ack(tmp_path):
         assert broker.write_restriction('SET+PRMS='+PAYLOAD) is None
         await broker.stop()
     asyncio.run(run())
+
+
+RECOVERY_CAPS = {'can2_auto_recover', 'operate_readiness', 'operate_hold_reason', 'txn_capa', 'txn_sdir', 'txn_pcfg'}
+IDLE = SOURCE + ',oready=1,oreason=ready,ohold=manual,orecovery=idle'
+PENDING = SOURCE + ',oready=0,oreason=can2,ohold=can2_arbitration,orecovery=pending'
+
+
+def recovery_hub(tmp_path):
+    hub = prepared(verified_hub(tmp_path))
+    hub.protocol['caps'].update(RECOVERY_CAPS)
+    hub.state.profile = negotiated_profile(hub.state.profile.name, hub.protocol['caps'])
+    assert hub.state.apply(parse_telemetry_line(IDLE))
+    return hub
+
+
+def test_can_hold_and_expiry_block_every_setting_but_allow_explicit_disable(tmp_path):
+    hub = recovery_hub(tmp_path)
+    state, broker = hub.state, hub.broker
+    assert state.protection_save_until()
+    assert state.apply(parse_telemetry_line(PENDING))
+    assert state.operation_status()['permission'] == 0
+    assert state.operation_status()['recovery_pending'] is True
+    for mode in ('pending', 'stale', 'missing', 'malformed', 'conflict'):
+        if mode == 'stale':
+            state.updated_at['SOUR'] = (datetime.now(timezone.utc) - timedelta(seconds=7)).isoformat()
+        elif mode == 'missing':
+            assert not state.apply(parse_telemetry_line(IDLE.split(',orecovery=')[0]))
+        elif mode == 'malformed':
+            assert not state.apply(parse_telemetry_line(PENDING.replace('orecovery=pending', 'orecovery=other')))
+        elif mode == 'conflict':
+            assert state.apply(parse_telemetry_line(PENDING))
+            state.apply(parse_telemetry_line('OK+OPER=1'))
+        if mode != 'pending':
+            assert state.operation_status()['permission'] is None
+            assert state.operation_status()['recovery_pending'] is None
+        assert not state.operation_status()['enable_until'] and not state.protection_save_until()
+        for cmd in ('SET+PRMS='+PAYLOAD, 'SET+PCFG=314:16:6', 'SET+CAPA=1884',
+                    'SET+SDIR=0', 'SET+PSOC=8010', 'SET+OPER=1'):
+            with pytest.raises(RuntimeError, match='recovery'):
+                broker.submit(cmd, 'operator', 'operator-session', broker.controller_context())
+        assert broker.write_restriction('SET+OPER=0') is None
+    for invalid in (PENDING.replace('commissioned=0','commissioned=1'), PENDING.replace('ohold=can2_arbitration','ohold=manual'),
+                    PENDING.replace('oreason=can2','oreason=zero_batch'), IDLE+',orecovery=pending'):
+        assert not state.apply(parse_telemetry_line(invalid))
+    state.apply(parse_telemetry_line('OK+OPER=0'))
+    assert state.apply(parse_telemetry_line(IDLE))
+    assert state.operation_status()['recovery_pending'] is False
+    assert state.protection_save_until() and state.operation_status()['enable_until']
+
+
+def test_auto_recovery_changes_during_handoff_and_explicit_cancel_while_paused(tmp_path):
+    async def run():
+        hub = recovery_hub(tmp_path)
+        broker, state = hub.broker, hub.state
+        broker.start()
+        native_writes = []
+        async def write(data, *, before_handoff):
+            if broker.current['command'].startswith('SET+PRMS'):
+                state.apply(parse_telemetry_line(PENDING))
+            before_handoff()
+            native_writes.append(data)
+            # Pre-ACK reports cannot confirm that a later manual Disable cancelled recovery.
+            for line in ('OK+OPER=0', IDLE, 'OK+CCLA=0', 'OK+DCLA=0'):
+                state.apply(parse_telemetry_line(line))
+            broker.observe(acknowledgement(broker.current['_transaction'], nvs='na'))
+        hub.transport.write = write
+        op = broker.submit('SET+PRMS='+PAYLOAD, 'operator', 'operator-session', broker.controller_context())
+        await broker.queue.join()
+        assert broker.operations[op['id']]['status'] == 'rejected' and not native_writes
+        broker.blocked = True
+        op = broker.submit('SET+OPER=0', 'operator', 'operator-session', broker.controller_context())
+        await broker.queue.join()
+        assert broker.operations[op['id']]['status'] == 'confirmed' and broker.blocked
+        assert len(native_writes) == 1 and native_writes[0].endswith(b',OPER,0\r\n')
+        assert not state.protection_save_until() and state.operation_status()['recovery_pending'] is None
+        for line in ('OK+CCLA=0','OK+DCLA=0','OK+OPER=0'):
+            state.apply(parse_telemetry_line(line))
+        assert not state.protection_save_until()
+        state.apply(parse_telemetry_line(IDLE))
+        assert state.protection_save_until() and state.operation_status()['recovery_pending'] is False
+        await broker.stop()
+    asyncio.run(run())

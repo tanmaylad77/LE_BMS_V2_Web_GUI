@@ -24,6 +24,7 @@ class FirmwareProfile:
     operation_supported: bool = False
     operate_readiness: bool = False
     operate_hold_reason: bool = False
+    can2_auto_recover: bool = False
     can2_diagnostics_supported: bool = False
     can2_last_failure: bool = False
     direction_supported: bool = False
@@ -91,12 +92,14 @@ class FirmwareProfile:
             return False
         if self.operate_hold_reason and "ohold" not in source:
             return False
+        if self.can2_auto_recover and source.get("orecovery") not in {"idle", "pending"}:
+            return False
         return all(source.get(key) == value for key,value in expected.items()) and source.get("soc") in ({"untrusted","runtime_estimate"} if raw else {"untrusted","cumulative"})
 
     def features(self) -> dict[str, object]:
         return {"victron_temperature_default_c": self.victron_temperature_default_c, "experimental": self.experimental, "capture": self.capture_supported, "rtc": self.rtc_supported,
                 "temperature_source": self.temperature_source, "current_source": self.current_source,
-                "protection": self.protection_profile, "legacy_parameter_reads": self.legacy_parameter_reads, "operation": self.operation_supported, "can2_diagnostics": self.can2_diagnostics_supported,
+                "protection": self.protection_profile, "legacy_parameter_reads": self.legacy_parameter_reads, "operation": self.operation_supported, "can2_auto_recover": self.can2_auto_recover, "can2_diagnostics": self.can2_diagnostics_supported,
                 "reconcile_keys": list(self.reconcile_keys), "source_status": self.source_status_supported, "direction": self.direction_supported, "pack_config": self.pack_config_supported}
 
 
@@ -192,6 +195,7 @@ def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
             operate_readiness={"txn_oper","operate_readiness"}.issubset(caps),
             operate_hold_reason={"txn_oper", "operate_hold_reason"}.issubset(caps),
             can2_diagnostics_supported="can2_diag" in caps,
+            can2_auto_recover={"txn_oper", "can2_auto_recover"}.issubset(caps),
             can2_last_failure="can2_last_failure" in caps,
             legacy_counting={"legacy_counting", "txn_psoc"}.issubset(caps),
             victron_temperature_default_c=10 if "victron_temp_default_10c" in caps else None,

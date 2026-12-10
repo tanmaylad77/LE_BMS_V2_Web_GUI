@@ -184,7 +184,7 @@ The Pack **Average temperature** tile averages the measured heatmap channels (0â
 
 **Temperature** displays the heatmap on profiles reporting measured temperatures. The external-temperature V1 profile displays the configured Victron temperature from its advertised capability.
 
-Master enable reports controller permission. The charge and discharge limit tiles independently show the two reported limits, including a valid zero. A voltage lock can restrict one direction while master enable remains on. The current readiness report describes whether the controller can enable now.
+Master enable reports controller permission. The charge and discharge limit tiles independently show the two reported limits, including a valid zero. A voltage lock can restrict one direction while master enable remains on. The current readiness report describes whether the controller can enable now. On supported V1 controllers, **RECOVERING** indicates a CAN hold with zero limits. **Disable Operation** cancels automatic recovery.
 
 The voltage chart and both extrema rows expire together three seconds after the latest cell values or their freshness flags, when present. They use one-based cell identifiers, C1 through C16. The summary and rows select the same fresh readings and show voltages to the nearest millivolt. `VFRESH` excludes stale cells from the chart and extrema. Missing, malformed,
 zero, and out-of-range cell values are unavailable. Firmware without `VFRESH`

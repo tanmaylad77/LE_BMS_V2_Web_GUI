@@ -1559,10 +1559,10 @@ test('master button sends only the displayed eligible operation on an explicit c
     view.run(data); assert.equal(button.textContent,permission?'Disable Operation':'Enable Operation');
     await click(); assert.deepEqual(calls.pop(),['SET+OPER='+(1-permission),'GET+OPER']);
   }
-  view.run(data,'state.configBusy=true; state.operationPending="Disabling…"; applyPermissions()');
+  view.run(data,'state.packRequests=1; state.operationPending="Disabling…"; applyPermissions()');
   assert.equal(button.disabled,true); assert.equal(button.textContent,'Disabling…');
   await click(); assert.deepEqual(calls,[]);
-  view.run(data,'state.configBusy=false; state.operationPending=null; state.auth.role="viewer"; applyPermissions()');
+  view.run(data,'state.packRequests=0; state.operationPending=null; state.auth.role="viewer"; applyPermissions()');
   await click(); assert.deepEqual(calls,[]);
 });
 
@@ -2258,4 +2258,107 @@ test('Master Enable shows only a freshly reported historical reason from the ver
   advance(6001); view.run(data,'refreshAgeChips()');
   assert.ok(hold().hidden); assert.equal(hold().textContent,'');
   assert.equal(banner(),'Controller status unavailable');
+});
+
+test('CAN recovery cancels review, retains draft and allows only an explicit Disable', async () => {
+  const view = dashboard(), data = settingsSnapshot(), calls = [];
+  const el = id => view.context.document.getElementById(id);
+  const at = Date.now(), advance = clock(view, at);
+  Object.assign(data.profile.features, {operation:true, can2_auto_recover:true, pack_config:true, direction:true});
+  data.command_control.capabilities.push('can2_auto_recover','txn_oper','operate_hold_reason','txn_sdir','txn_pcfg');
+  data.derived.operation = {permission:0, recovery_pending:false, valid_until:new Date(at+6000).toISOString(),
+    enable_until:new Date(at+6000).toISOString()};
+  data.telemetry.SOUR.commissioned = false;
+  view.context.document.querySelectorAll = selector => selector.startsWith('#socForm input') ? [el('socInput')] :
+    selector.startsWith('#capacityForm input') ? [el('capacityInput')] : [];
+  view.context.request = async (route, opts) => {
+    if (route === '/api/state') return data;
+    const cmd = JSON.parse(opts.body).command;
+    calls.push(cmd);
+    return {operation:{command:cmd,status:'confirmed',created_at:at/1000}};
+  };
+  view.context.writePack = command => calls.push(command);
+  view.run(data, 'api=request; sendPackCommand=writePack; state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  view.run(data, '$("limitCNAM").value="195"; editProtectionFields(["cnam"])');
+  await vm.runInContext('protectionAction("review")', view.context);
+  assert.ok(el('protectionReview').open);
+  data.derived.operation.recovery_pending = true;
+  data.derived.operation.enable_until = null;
+  data.telemetry.SOUR.ohold = 'can2_arbitration';
+  view.run(data);
+  assert.equal(el('operationPermission').textContent, 'RECOVERING');
+  assert.equal(el('operationToggle').textContent, 'Disable Operation');
+  assert.match(el('sourceStatus').textContent, /stable CAN/);
+  assert.match(el('operationHint').textContent, /cancels recovery/);
+  assert.equal(el('protectionReview').open, false);
+  assert.equal(el('limitCNAM').value,'195');
+  for (const id of ['limitCNAM','reviewProtection','saveProtection','applyGeometry','applyDirection','socInput','capacityInput'])
+    assert.equal(el(id).disabled,true,id);
+  assert.equal(el('readProtection').disabled,false);
+  await vm.runInContext('protectionAction("save")', view.context);
+  assert.deepEqual(calls,['GET+PRMS']);
+  data.command_control.writes_paused = true;
+  view.run(data);
+  await vm.runInContext('submitMasterEnable()',view.context);
+  assert.deepEqual(calls,['GET+PRMS','SET+OPER=0']);
+  advance(6100);
+  view.run(data, 'refreshAgeChips()');
+  assert.equal(el('operationPermission').textContent, 'Unavailable');
+  assert.equal(el('operationToggle').dataset.commandValue, '0');
+  assert.equal(el('reviewProtection').disabled,true);
+  // Only fresh reports can show manual inhibition or resumed operation.
+  data.command_control.writes_paused = false;
+  data.derived.operation.valid_until = new Date(at+12000).toISOString();
+  data.derived.operation.recovery_pending = false;
+  data.telemetry.SOUR.ohold='manual';
+  view.run(data);
+  assert.equal(el('operationPermission').textContent,'DISABLED');
+  assert.equal(el('reviewProtection').disabled,false);
+  assert.equal(el('saveProtection').disabled,true);
+  data.derived.operation.permission = 1;
+  data.telemetry.SOUR.ohold='none';
+  view.run(data);
+  assert.equal(el('operationPermission').textContent,'ENABLED');
+  assert.deepEqual(calls,['GET+PRMS','SET+OPER=0']);
+});
+
+test('an operator can cancel recovery once while another settings request is outstanding', async () => {
+  const view = dashboard(), data = settingsSnapshot(), calls = [];
+  const el = id => view.context.document.getElementById(id);
+  Object.assign(data.profile.features, {operation:true, can2_auto_recover:true, direction:true});
+  data.command_control.capabilities.push('txn_oper','txn_sdir','can2_auto_recover');
+  data.derived.operation = {permission:0, recovery_pending:false, valid_until:new Date(Date.now()+6000).toISOString()};
+  let finishDirection, finishDisable;
+  const operation = command => ({operation:{command,status:'confirmed',created_at:Date.now()/1000}});
+  view.context.request = async (route, opts) => {
+    if (route === '/api/state') return data;
+    const body = JSON.parse(opts.body), cmd = body.command;
+    calls.push(body);
+    if (cmd === 'SET+SDIR=1') return new Promise(resolve => { finishDirection = () => resolve(operation(cmd)); });
+    if (cmd === 'SET+OPER=0') return new Promise(resolve => { finishDisable = () => resolve(operation(cmd)); });
+    return operation(cmd);
+  };
+  view.run(data,'api=request; state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  const direction = vm.runInContext('sendPackCommand("SET+SDIR=1","GET+SDIR")', view.context);
+  data.derived.operation.recovery_pending = true;
+  data.command_control.writes_paused = true;
+  view.run(data);
+  assert.equal(el('operationToggle').disabled,false);
+  const disable = vm.runInContext('submitMasterEnable()', view.context);
+  assert.deepEqual(calls, [
+    {command:'SET+SDIR=1', controller_context:'test-context'},
+    {command:'SET+OPER=0', controller_context:'test-context'}
+  ]);
+  finishDirection();
+  await direction;
+  assert.equal(el('operationToggle').disabled,true);
+  assert.equal(el('operationToggle').textContent,'Disabling…');
+  await vm.runInContext('submitMasterEnable()', view.context);
+  assert.equal(calls.filter(body => body.command === 'SET+OPER=0').length,1);
+  data.derived.operation.recovery_pending = false;
+  finishDisable();
+  await disable;
+  assert.equal(el('operationPermission').textContent,'DISABLED');
+  assert.equal(el('operationToggle').disabled,true); // Existing write pause still blocks Enable.
+  assert.equal(calls.some(body => body.command === 'SET+OPER=1'),false);
 });
