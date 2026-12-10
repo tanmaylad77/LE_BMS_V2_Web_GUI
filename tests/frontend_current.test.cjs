@@ -2234,3 +2234,28 @@ test('cell extrema and chart stop showing expired measurements without another s
   data.connection.last_connected_at = new Date(now + 3002).toISOString();
   view.run(data); assert.equal(text('VCLV'), 'Unavailable');
 });
+
+test('Master Enable shows only a freshly reported historical reason from the verified controller', () => {
+  const view=dashboard(), data=v1Snapshot(), now=Date.parse(data.updated_at.SOUR), advance=clock(view,now);
+  data.profile.features.operation=true;
+  data.command_control.capabilities.push('txn_oper','operate_readiness','operate_hold_reason');
+  data.derived.operation={permission:0,valid_until:new Date(now+6000).toISOString()};
+  Object.assign(data.telemetry.SOUR,{commissioned:false,oready:true,oreason:'ready',ohold:'can2_arbitration'});
+  const hold=()=>view.elements.get('operationHold'), banner=()=>view.elements.get('sourceStatus').textContent;
+  view.run(data);
+  assert.equal(hold().textContent,'CAN2 arbitration'); assert.equal(hold().hidden,false);
+  assert.equal(banner(),'Master enable is off · CAN2 arbitration');
+  data.telemetry.SOUR.oreason='current'; data.telemetry.SOUR.oready=false; view.run(data);
+  assert.equal(hold().textContent,'CAN2 arbitration');
+  data.command_control.capabilities.pop(); view.run(data);
+  assert.ok(hold().hidden); assert.equal(banner(), 'Master enable is off');
+  data.command_control.capabilities.push('operate_hold_reason');
+  data.derived.operation.permission=1; data.telemetry.SOUR.commissioned=true;
+  data.telemetry.SOUR.ohold='none'; view.run(data);
+  assert.ok(hold().hidden); assert.equal(banner(),'');
+  data.derived.operation.permission=0; data.telemetry.SOUR.commissioned=false;
+  data.telemetry.SOUR.ohold='manual'; view.run(data); assert.equal(hold().textContent,'Manual disable');
+  advance(6001); view.run(data,'refreshAgeChips()');
+  assert.ok(hold().hidden); assert.equal(hold().textContent,'');
+  assert.equal(banner(),'Controller status unavailable');
+});

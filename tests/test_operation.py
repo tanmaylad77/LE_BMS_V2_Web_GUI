@@ -216,3 +216,34 @@ def test_negotiated_readiness_and_older_installed_geometry(tmp_path):
         assert not state.apply(parse_telemetry_line(SOURCE + suffix))
         assert not state.operation_status()['enable_until']
         assert hub.broker.write_restriction('SET+OPER=0') is None
+
+
+@pytest.mark.parametrize('model', ['LE_BMS_A_V1_Central', 'LE_BMS_A_V2_Central'])
+def test_master_hold_is_independent_of_present_readiness_and_directional_limits(tmp_path, model):
+    hub = operating(verified_hub(tmp_path))
+    state = hub.state
+    caps = CAPS | {'operate_readiness', 'operate_hold_reason'}
+    source = SOURCE
+    if model == 'LE_BMS_A_V2_Central':
+        caps |= {'txn_prms', 'prms_v2'}
+        source = source.replace('v1','v2').replace('bq76972','b_nodes').replace('legacy_raw','cumulative')
+        source = source.replace('external','b_nodes').replace('unsupported','ds3231').replace('runtime_estimate','cumulative')
+    state.profile = negotiated_profile(model, caps)
+    base = source + ',oready=1,oreason=ready'
+    for cause in ('boot','manual','configuration','settings_fault','geometry','voltage','current',
+                  'temperature','can1','can2','can2_arbitration','encoding'):
+        assert state.apply(parse_telemetry_line(base + ',ohold=' + cause))
+        op = state.operation_status()
+        assert op['permission'] == 0 and op['enable_until']
+    assert state.apply(parse_telemetry_line(base + ',ohold=none'))
+    assert state.operation_status()['permission'] is None
+    for suffix in ('', ',ohold=ready', ',ohold=can2,ohold=manual'):
+        assert not state.apply(parse_telemetry_line(base + suffix))
+        assert 'SOUR' not in state.telemetry and not state.operation_status()['enable_until']
+    state.apply(parse_telemetry_line('OK+OPER=1'))
+    assert state.apply(parse_telemetry_line(base.replace('commissioned=0','commissioned=1') + ',ohold=none'))
+    for line in ('OK+CCLA=0', 'OK+DCLA=250', 'OK+VLCK=1'):
+        state.apply(parse_telemetry_line(line))
+    assert state.operation_status()['permission'] == 1
+    state.profile = negotiated_profile(model, caps - {'operate_hold_reason'})
+    assert state.apply(parse_telemetry_line(base.replace('commissioned=0','commissioned=1')))

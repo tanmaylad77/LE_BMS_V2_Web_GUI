@@ -179,7 +179,8 @@ class BmsState:
         permission = self.telemetry.get('OPER') if oper_until else None
         # Polls can straddle a permission change. Conflicting reports are inconclusive.
         if (permission == 1 and (not source or source['settings_fault'] is not False)
-                or source and permission is not None and bool(permission) != source['commissioned']):
+                or source and permission is not None and (bool(permission) != source['commissioned']
+                    or self.profile.operate_hold_reason and bool(permission) != (source['ohold'] == 'none'))):
             permission = None
         ready = (permission == 0 and source and not source['commissioned'] and source['settings_fault'] is False
                  and source['cfresh'] and source['vfresh'] and source['can2'])

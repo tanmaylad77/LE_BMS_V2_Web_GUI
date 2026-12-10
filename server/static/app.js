@@ -221,7 +221,7 @@ function controllerFeatures(snapshot = state.latest) {
 function sourceStatus(snapshot, now = snapshotNow(snapshot)) {
   const at = snapshot.updated_at?.SOUR;
   const age = receiptAge(snapshot, at, now);
-  return snapshot.connection?.connected === true && !snapshot.connection.disconnecting && snapshot.connection.verified !== false && snapshot.command_control?.verified !== false && typeof at === "string" && age >= 0 && age <= 6000 &&
+  return snapshot.connection?.connected === true && !snapshot.connection.disconnecting && snapshot.connection.verified === true && snapshot.command_control?.verified !== false && typeof at === "string" && age >= 0 && age <= 6000 &&
     (!snapshot.connection.last_connected_at || at >= snapshot.connection.last_connected_at) &&
     snapshot.telemetry?.SOUR && typeof snapshot.telemetry.SOUR === "object" ? snapshot.telemetry.SOUR : null;
 }
@@ -231,6 +231,19 @@ function masterPermission(snapshot) {
   const live = snapshot?.connection?.connected === true && snapshot.connection.verified === true &&
     !snapshot.connection.disconnecting && snapshot.command_control?.verified !== false;
   return live && snapshotNow(snapshot) < Date.parse(operation?.valid_until) ? operation.permission : null;
+}
+
+const masterHoldLabels = {
+  boot: "Controller restart", manual: "Manual disable", configuration: "Configuration change",
+  settings_fault: "Settings fault", geometry: "Pack geometry", voltage: "Voltage data",
+  current: "Current data", temperature: "Temperature data", can1: "CAN1 fault",
+  can2: "CAN2 transmit fault", can2_arbitration: "CAN2 arbitration", encoding: "CAN encoding fault",
+};
+
+function masterHoldLabel(snapshot, permission) {
+  if (permission !== 0 || !snapshot.command_control?.capabilities?.includes("operate_hold_reason")) return "";
+  const cause = sourceStatus(snapshot)?.ohold;
+  return Object.hasOwn(masterHoldLabels, cause) ? masterHoldLabels[cause] : "";
 }
 
 function renderProfile(snapshot) {
@@ -262,9 +275,11 @@ function renderProfile(snapshot) {
   $("PSOC_RING").textContent = formatValue(percent, "%");
   $("socRing").style.setProperty("--soc-fill", `${percent ?? 0}%`);
   const permission = masterPermission(snapshot);
+  const hold = masterHoldLabel(snapshot, permission);
+  const masterOff = hold ? "Master enable is off · " + hold : "Master enable is off";
   const limitStatus = fault === true ? "Settings fault" :
     !source ? "Controller status unavailable" : source.settings_fault !== false ? "Settings status unavailable" :
-    features.operation ? (permission === 0 ? "Master enable is off" : permission === 1 ? "" : "Master status unavailable") :
+    features.operation ? (permission === 0 ? masterOff : permission === 1 ? "" : "Master status unavailable") :
     !source.commissioned ? "Charge and discharge inhibited" : "";
   $("sourceStatus").hidden = !features.source_status || !limitStatus;
   $("sourceStatus").textContent = limitStatus;
@@ -320,6 +335,9 @@ function renderMasterEnable(snapshot) {
   const known = !state.operationPending && (permission === 1 || enable);
   const status = $("operationPermission"), hint = $("operationHint");
   status.textContent = state.operationPending || (permission === 1 ? "ENABLED" : enable ? "DISABLED" : "Unavailable");
+  const reason = $("operationHold");
+  reason.textContent = known ? masterHoldLabel(snapshot, permission) : "";
+  reason.hidden = !reason.textContent;
   status.style.color = !known ? "var(--muted)" : enable ? "var(--bad)" : "var(--good)";
   hint.textContent = !known ? "" : enable ? "Edit settings below" : "To alter settings first disable here";
   hint.style.color = !known ? "var(--muted)" : enable ? "var(--good)" : "var(--bad)";
