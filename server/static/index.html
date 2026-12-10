@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=30" />
+    <link rel="stylesheet" href="/static/styles.css?v=31" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -182,12 +182,12 @@
                     <small id="deviceSLCV" class="device-limit"></small>
                   </div>
                   <div class="voltage-setting">
-                    <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" aria-describedby="deviceSHCV" required /></label>
-                    <small id="deviceSHCV" class="device-limit"></small>
-                  </div>
-                  <div class="voltage-setting">
                     <label>High hard cutoff (V)<input type="number" id="limitCHCV" step=".001" aria-describedby="deviceCHCV" readonly /></label>
                     <small id="deviceCHCV" class="device-limit"></small>
+                  </div>
+                  <div class="voltage-setting">
+                    <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" aria-describedby="deviceSHCV" required /></label>
+                    <small id="deviceSHCV" class="device-limit"></small>
                   </div>
                 </fieldset>
                 <fieldset><legend>Charge current</legend>

@@ -9,9 +9,9 @@ Open **Settings** on a verified controller to view its protection limits. The fi
 | Low and high temperature recovery, separately for charge and discharge | External monitoring | Editable |
 | Critical voltage, current and applicable temperature cutoffs | Fixed by firmware | Fixed by firmware |
 
-The Cell voltage panel lists the controller’s low hard cutoff, low taper threshold,
-high taper threshold and high hard cutoff in voltage order. Each input stays with
-its BMS readback in a two-by-two grid that stacks on narrow screens. Both hard cutoffs
+The Cell voltage panel pairs each hard cutoff on the left with its taper threshold
+on the right. The low pair appears first, followed by the high pair. On narrow
+screens the fields stack in that order, each with its BMS readback. Both hard cutoffs
 are read-only for all roles. Their readbacks turn amber and show **Stale** when
 they expire. The graph uses the same reported cutoff values.
 
