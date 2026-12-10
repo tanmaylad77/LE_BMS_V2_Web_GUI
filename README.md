@@ -8,7 +8,7 @@ Documentation: [index](docs/INDEX.md), [access and command handling](docs/ACCESS
 
 The Pack badge shows **Charging**, **Discharging** or **Idle** when the controller’s status agrees with fresh pack current. It shows **Unavailable** on loss of verification, a current fault, a stale reading or a disagreement between reports.
 
-The Pack badge uses a static colour and text label. After login the dashboard fades from transparent to fully visible over one second using opacity alone. Switching tabs slides the incoming page 5 px over 160 ms. Both transitions run in Remote Desktop sessions, including when Windows requests reduced motion.
+The Pack badge uses a static colour and text label. After login the dashboard fades from transparent to fully visible over one second using opacity alone. A later tab enters from the right and an earlier tab enters from the left, travelling 16 px over 160 ms. Selecting the current tab leaves the page in place. Both transitions run in Remote Desktop sessions, including when Windows requests reduced motion.
 
 The Dashboard cell voltage chart spans 2.9–3.7 V in 0.1 V steps. An arrow at either edge marks an out-of-range reading, and the caption gives its cell number and measured voltage.
 
@@ -134,7 +134,7 @@ controller may still inhibit both operating limits. Real temperature channels st
 Victron 10°C default is separately labelled configured/unmeasured.
 
 Pack configuration uses integer cell Ah, 16 series and parallel count; only
-parallel multiplies Ah (314 × 6 = 1884 Ah). The Settings capacity and direction boxes show the latest controller readbacks. Geometry and direction are sent to
+parallel multiplies Ah (314 × 6 = 1884 Ah). The **Currently:** boxes in Settings show the controller’s latest capacity and shunt direction. Geometry and direction are sent to
 Central through correlated transactions. Successful application clears baselines
 and SoC trust; it does not complete commissioning. Old V2 firmware retains its
 existing controls when new setting capabilities are absent.

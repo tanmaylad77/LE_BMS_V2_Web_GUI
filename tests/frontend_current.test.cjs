@@ -734,7 +734,7 @@ test('geometry is firmware-backed, preview is parallel only, and direction never
   assert.equal(view.elements.get('cellCapacityInput').value,'314');
   assert.equal(view.elements.get('parallelInput').value,'6');
   assert.equal(view.elements.get('shuntDirection').value,'1');
-  assert.equal(view.elements.get('capacityValue').textContent,'Current: 1884 Ah');
+  assert.equal(view.elements.get('capacityValue').textContent,'Currently: 1884 Ah');
   assert.equal(view.elements.get('geometryError').textContent,'');
   assert.equal(currentChart(view).values[1],-1.23);
   view.elements.get('parallelInput').value='7';
@@ -1734,7 +1734,7 @@ test('pack geometry uses only the live verified capacity capability and limits n
     return !view.elements.get('applyGeometry').disabled;
   }
   assert.ok(draft(314,24)); assert.equal(view.elements.get('geometryError').textContent,'');
-  assert.equal(view.elements.get('capacityValue').textContent,'Current: Unavailable');
+  assert.equal(view.elements.get('capacityValue').textContent,'Currently: Unavailable');
   assert.ok(draft(2000,5)); assert.equal(draft(1,25),false); assert.equal(draft(2000,6),false);
   data.connection.disconnecting=true; view.run(data); assert.equal(draft(314,24),false);
   data.connection.disconnecting=false; data.command_control.capabilities=['txn_pcfg'];
@@ -1808,10 +1808,10 @@ test('capacity and direction boxes use verified receipts, preserve drafts and ma
   Object.assign(data.updated_at,{PCFG:stamp,SDIR:stamp,CAPA:new Date(now-1000).toISOString()});
   view.run(data);
   const cap=view.elements.get('capacityValue'), dir=view.elements.get('shuntDirectionStatus');
-  assert.equal(cap.textContent,'Current: 1884 Ah'); assert.equal(dir.textContent,'Current: Normal');
+  assert.equal(cap.textContent,'Currently: 1884 Ah'); assert.equal(dir.textContent,'Currently: Normal');
   assert.ok('data-match' in cap.attributes && 'data-match' in dir.attributes);
   view.run(data,'$("parallelInput").value="5"; $("shuntDirection").value="1"; state.configEdited.add("parallelInput"); state.configEdited.add("shuntDirection"); renderPackPreview()');
-  assert.equal(cap.textContent,'Current: 1884 Ah · Unsent'); assert.equal(dir.textContent,'Current: Normal · Unsent');
+  assert.equal(cap.textContent,'Currently: 1884 Ah · Unsent'); assert.equal(dir.textContent,'Currently: Normal · Unsent');
   assert.ok(!('data-match' in cap.attributes) && !('data-match' in dir.attributes));
   advance(60001); view.run(data,'refreshAgeChips()');
   for (const box of [cap,dir]) {
@@ -1820,11 +1820,11 @@ test('capacity and direction boxes use verified receipts, preserve drafts and ma
   const later=new Date(now+60001).toISOString();
   data.updated_at.CAPA=data.updated_at.SDIR=later; data.telemetry.CAPA=850; data.telemetry.SDIR=1;
   view.run(data);
-  assert.equal(cap.textContent,'Current: 850 Ah · Unsent'); assert.equal(dir.textContent,'Current: Reversed');
+  assert.equal(cap.textContent,'Currently: 850 Ah · Unsent'); assert.equal(dir.textContent,'Currently: Reversed');
   assert.ok('data-match' in dir.attributes);
   assert.equal(view.elements.get('parallelInput').value,'5');
   data.command_control.verified=false; view.run(data);
-  assert.match(cap.textContent,/Current: Unavailable/); assert.match(dir.textContent,/Current: Unavailable/);
+  assert.match(cap.textContent,/Currently: Unavailable/); assert.match(dir.textContent,/Currently: Unavailable/);
   assert.ok(!('data-match' in cap.attributes) && !('data-match' in dir.attributes));
 });
 
@@ -1854,5 +1854,54 @@ test('capacity and direction writes need correlated success, matching read reply
         assert.match(box.textContent,/Unverified edit/); assert.ok(!('data-match' in box.attributes));
       }
     }
+  }
+});
+
+test('tab entry direction follows the selected tab through jumps and rapid reversals', () => {
+  const view = dashboard(), doc = view.context.document;
+  const html = fs.readFileSync(path.join(__dirname, '../server/static/index.html'), 'utf8');
+  const names = [...html.matchAll(/data-page-target="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(names, ['dashboard','temperature','settings','debug']);
+  const buttons = names.map(name => {
+    const button = doc.createElement('button');
+    button.dataset.pageTarget = name;
+    return button;
+  });
+  const pages = names.map(name => {
+    const page = doc.getElementById('page-' + name);
+    page.id = 'page-' + name;
+    return page;
+  });
+  const entries = [];
+  for (const el of [...buttons, ...pages]) {
+    el.classList = {toggle: (cls, active) => { el.active = active; }};
+  }
+  for (const page of pages) {
+    page.animate = (frames, options) => {
+      const entry = {page, frames, options, canceled:false, cancel() { this.canceled = true; }};
+      entries.push(entry);
+      return entry;
+    };
+  }
+  doc.querySelectorAll = sel => sel === '[data-page-target]' ? buttons : sel === '.page' ? pages : [];
+  view.context.window = {addEventListener() {}};
+  view.run(snapshot(), 'setupPageNavigation(); receiveSnapshot(snapshot)');
+  buttons[0].handlers.click();
+  assert.equal(entries.length, 0);
+  for (const [index, dx] of [[1,16],[3,16],[2,-16],[3,16],[0,-16]]) {
+    const previous = entries.at(-1);
+    buttons[index].handlers.click();
+    const entry = entries.at(-1);
+    if (previous) assert.equal(previous.canceled, true);
+    assert.equal(entry.page, pages[index]);
+    assert.equal(entry.frames[0].transform, 'translateX('+dx+'px)');
+    assert.equal(entry.options.duration, 160);
+    assert.deepEqual(pages.map(p => p.active), pages.map(p => p === pages[index]));
+    assert.equal(buttons[index].attributes['aria-current'], 'page');
+    const count = entries.length;
+    buttons[index].handlers.click();
+    view.run(snapshot(), 'receiveSnapshot(snapshot)');
+    assert.equal(entries.length, count);
+    assert.equal(entry.canceled, false);
   }
 });

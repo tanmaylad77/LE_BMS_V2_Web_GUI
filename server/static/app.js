@@ -582,11 +582,17 @@ function redrawPageCharts() {
 
 function setupPageNavigation() {
   window.addEventListener("resize", redrawPageCharts);
-  for (const button of document.querySelectorAll("[data-page-target]")) {
+  const buttons = Array.from(document.querySelectorAll("[data-page-target]"));
+  let entryAnimation;
+  for (const [index, button] of buttons.entries()) {
     button.addEventListener("click", () => {
       const page = button.dataset.pageTarget;
+      if (page === state.activePage) return;
+      const previous = buttons.findIndex(tab => tab.dataset.pageTarget === state.activePage);
+      const offset = index > previous ? 16 : -16;
+      entryAnimation?.cancel();
       state.activePage = page;
-      for (const navButton of document.querySelectorAll("[data-page-target]")) {
+      for (const navButton of buttons) {
         const selected = navButton.dataset.pageTarget === page;
         navButton.classList.toggle("active", selected);
         if (selected) navButton.setAttribute("aria-current", "page");
@@ -595,6 +601,10 @@ function setupPageNavigation() {
       for (const pageEl of document.querySelectorAll(".page")) {
         pageEl.classList.toggle("active", pageEl.id === `page-${page}`);
       }
+      entryAnimation = $("page-" + page).animate([
+        {opacity: .6, transform: `translateX(${offset}px)`},
+        {opacity: 1, transform: "none"},
+      ], {duration: 160, easing: "ease-out"});
       if (page === "debug" && state.latest) renderLog(state.latest.raw_log || []);
       redrawPageCharts();
     });
@@ -2229,7 +2239,7 @@ function renderCurrentBox(id, value, read, dirty, check, healthy) {
   const box = $(id);
   const known = value !== null && Number.isFinite(read.at);
   const stale = known && !read.current;
-  box.textContent = ["Current: " + (known ? value : "Unavailable"), stale ? read.label : "", check || (dirty ? "Unsent" : "")].filter(Boolean).join(" · ");
+  box.textContent = ["Currently: " + (known ? value : "Unavailable"), stale ? read.label : "", check || (dirty ? "Unsent" : "")].filter(Boolean).join(" · ");
   box.toggleAttribute("data-match", known && read.current && healthy && !dirty && !check);
   box.toggleAttribute("data-stale", stale);
   box.toggleAttribute("data-unsent", !stale && (!!check || dirty));

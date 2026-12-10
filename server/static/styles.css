@@ -154,6 +154,7 @@ h3 {
 }
 
 .app {
+  overflow-x: clip;
   width: min(100% - 32px, 1560px);
   margin: 0 auto;
   padding: 14px 0 24px;
@@ -313,12 +314,6 @@ body.light .brand img { filter: brightness(0); }
 @keyframes dashboard-reveal {
   from { opacity: 0; }
   to { opacity: 1; }
-}
-
-.page.active { animation: page-enter 160ms ease-out; }
-@keyframes page-enter {
-  from { opacity: .6; transform: translateY(5px); }
-  to { opacity: 1; transform: none; }
 }
 
 .panel {
