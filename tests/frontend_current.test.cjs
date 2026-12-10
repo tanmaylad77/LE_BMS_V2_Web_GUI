@@ -1576,3 +1576,75 @@ test('cell voltage plot draws nine fixed volt ticks, marks clipped readings and 
   for(const c of data.derived.cells) c.stale=true;
   view.run(data); assert.equal(overflow.hidden,true); assert.equal(overflow.textContent,'');
 });
+
+function graphEditor() {
+  const view=dashboard(), data=settingsSnapshot();
+  view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot); bindLimitGraph(); api=()=>{throw Error("unexpected graph command")}');
+  const svg=view.elements.get('limitChart');
+  svg.clientWidth=438; svg.clientHeight=384;
+  svg.viewBox={baseVal:{width:438,height:384}};
+  let captured=null;
+  svg.setPointerCapture=id=>{captured=id;};
+  svg.hasPointerCapture=id=>captured===id;
+  svg.releasePointerCapture=()=>{captured=null;};
+  // Screen coordinates are offset and scaled by the page.
+  svg.getScreenCTM=()=>({inverse:()=>({x:31,y:47,scale:2})});
+  view.context.DOMPoint=class {
+    constructor(x,y){this.x=x;this.y=y;}
+    matrixTransform(m){return {x:(this.x-m.x)/m.scale,y:(this.y-m.y)/m.scale};}
+  };
+  const handle=key=>svg.children.find(el=>el.attributes['data-limit-handle']===key);
+  const event=(key,x=0,y=0)=>({target:{closest:()=>handle(key)?{dataset:{limitHandle:key},focus(){}}:null},
+    clientX:x*2+31,clientY:y*2+47,pointerId:8,button:0,isPrimary:true,preventDefault(){}});
+  view.run(data,'renderProtection(snapshot)');
+  return {view,data,svg,handle,event,captured:()=>captured};
+}
+
+test('graph pointer edits draft amperes and millivolts, preserves offsets and stops on cancellation or baseline change', async ()=>{
+  const {view,data,svg,handle,event,captured}=graphEditor();
+  const actual=structuredClone(data.telemetry.PRMS);
+  const pos=v=>38+(v-2900)/800*(438-50);
+  const y=a=>344-a;
+  svg.handlers.pointerdown(event('csam',pos(3400)+2,y(150)+1));
+  assert.equal(captured(),8);
+  svg.handlers.pointermove(event('csam',pos(3425)+2,y(135)+1));
+  assert.equal(view.elements.get('limitSHCV').value,'3.425');
+  assert.equal(view.elements.get('limitCSAM').value,'135');
+  assert.match(view.elements.get('deviceCSAM').textContent,/Unsent · Currently: 150 A/);
+  assert.equal(handle('csam').attributes['aria-valuetext'],'Charge taper · 135 A at 3.425 V');
+  svg.handlers.pointercancel(event('csam'));
+  svg.handlers.pointermove(event('csam',0,0));
+  assert.equal(captured(),null);
+  assert.equal(view.elements.get('limitCSAM').value,'135');
+  assert.deepEqual(data.telemetry.PRMS,actual);
+  view.context.request=async path=>path==='/api/state'?data:{operation:{command:'GET+PRMS',status:'confirmed'}};
+  await vm.runInContext('api=request; protectionAction("read")',view.context);
+  assert.equal(view.elements.get('limitCSAM').value,'135');
+  svg.handlers.pointerdown(event('csam',pos(3425),y(135)));
+  data.telemetry.PRMS.rev++;
+  view.run(data,'render(snapshot)');
+  svg.handlers.pointermove(event('csam',0,0));
+  assert.equal(captured(),null); assert.equal(view.elements.get('limitCSAM').value,'135');
+});
+
+test('limit handles follow typed edits, keyboard steps and wire bounds; read-only and invalid graphs have no handles', ()=>{
+  const {view,data,svg,handle,event}=graphEditor();
+  for(const key of ['cnam','dnam','csam','dsam']) assert.equal(handle(key).attributes.role,'slider');
+  const keypress=(name,key,shiftKey=false)=>svg.handlers.keydown({...event(name),key,shiftKey});
+  view.run(data,'$("limitCNAM").value="180"; editProtectionFields(["cnam"])');
+  assert.equal(handle('cnam').attributes['aria-valuenow'],'180');
+  keypress('cnam','ArrowDown',true); assert.equal(view.elements.get('limitCNAM').value,'170');
+  keypress('dsam','ArrowRight'); assert.equal(view.elements.get('limitSLCV').value,'3.151');
+  keypress('dsam','ArrowDown',true); assert.equal(view.elements.get('limitDSAM').value,'190');
+  const shcv=view.elements.get('limitSHCV');
+  svg.handlers.pointerdown(event('csam',200,200));svg.handlers.pointermove(event('csam',-20000,-20000));
+  assert.equal(shcv.value,'3.152'); assert.equal(view.elements.get('limitCSAM').value,'169');
+  svg.handlers.lostpointercapture(event('csam'));
+  svg.handlers.pointermove(event('csam',20000,20000)); assert.equal(shcv.value,'3.152');
+  view.run(data,'$("limitCSAM").value=""; editProtectionFields(["csam"])');
+  assert.equal(handle('csam'),undefined);
+  view.run(data,'state.protection.edited.clear(); state.auth.role="viewer"; render(snapshot)');
+  assert.equal(handle('cnam'),undefined);
+  const disabledValue=view.elements.get('limitCNAM').value;
+  keypress('cnam','ArrowDown');assert.equal(view.elements.get('limitCNAM').value,disabledValue);
+});

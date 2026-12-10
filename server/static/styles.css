@@ -965,6 +965,13 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 #currentChart .live-mark { fill: var(--chart-fill); }
 #currentChart .live-tip { stroke: var(--chart-fill); stroke-width: 2; }
 #currentChart .held-tip { stroke: var(--muted); stroke-width: 2; stroke-dasharray: 3 2; }
+#limitChart .limit-handle { touch-action: none; cursor: ns-resize; }
+#limitChart [data-limit-handle="csam"], #limitChart [data-limit-handle="dsam"] { cursor: move; }
+#limitChart .handle-target { fill: transparent; }
+#limitChart .handle-dot { stroke: var(--panel); stroke-width: 2; }
+#limitChart .charge-handle .handle-dot { fill: var(--limit-charge); }
+#limitChart .discharge-handle .handle-dot { fill: var(--limit-discharge); }
+#limitChart .limit-handle:focus-visible .handle-target { stroke: var(--text); stroke-width: 2; }
 #limitChart .charge-line { stroke: var(--limit-charge); }
 #limitChart .discharge-line { stroke: var(--limit-discharge); stroke-dasharray: 7 4; }
 #limitChart .limit-line { fill: none; stroke-width: 3; }

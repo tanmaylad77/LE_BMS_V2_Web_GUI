@@ -1686,13 +1686,121 @@ function voltageLimitsAt(mv, p) {
   };
 }
 
-function renderLimitPreview(params, invalidDraft = false) {
+const limitHandles = {
+  cnam: {label: "Normal charge current", normal: true, other: "csam", max: "cmax"},
+  dnam: {label: "Normal discharge current", normal: true, other: "dsam", max: "dmax"},
+  csam: {label: "Charge taper", voltage: "shcv", other: "cnam"},
+  dsam: {label: "Discharge taper", voltage: "slcv", other: "dnam"},
+};
+
+const limitAxes = {minMv:2900, maxMv:3700, maxAmps:300, left:38, right:12, top:44, bottom:40};
+
+function graphDraft() {
+  const snapshot = state.latest, actual = snapshot?.telemetry?.PRMS, editor = state.protection;
+  if (!actual || !editor || editor.busy || editor.review || !state.auth?.authenticated ||
+      !["admin","operator"].includes(state.auth.role) || !snapshot.connection?.verified ||
+      !snapshot.connection.connected || snapshot.connection.disconnecting ||
+      controllerFeatures(snapshot).protection !== actual.profile || !protectionReceipt(snapshot, "PRMS").current) return null;
+  const values = protectionDraft(actual).values;
+  return values ? {...actual, ...values} : null;
+}
+
+function editProtectionFields(keys) {
+  const editor = state.protection;
+  editor.editVersion++;
+  editor.review = null;
+  editor.message = "";
+  for (const key of keys) {
+    editor.edited.add(key);
+    editor.unresolved.delete(key);
+    editor.confirmedDraft?.delete(key);
+  }
+  renderProtection(state.latest);
+}
+
+function adjustLimitHandle(key, p, amps, mv) {
+  const handle = limitHandles[key];
+  const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.round(n)));
+  const values = {[key]: handle.normal ? clamp(amps, p[handle.other]+1, p[handle.max]) : clamp(amps, 0, p[handle.other]-1)};
+  if (key === "csam") values.shcv = clamp(mv, p.slcv+1, p.chcv-1);
+  if (key === "dsam") values.slcv = clamp(mv, p.clcv+1, p.shcv-1);
+  const changed = Object.keys(values).filter(k => values[k] !== p[k]);
+  if (!changed.length) return;
+  for (const k of changed) $("limit" + k.toUpperCase()).value = displayLimit(k, values[k]);
+  editProtectionFields(changed);
+}
+
+function bindLimitGraph() {
+  const svg = $("limitChart");
+  let drag = null;
+  const point = event => {
+    const matrix = svg.getScreenCTM();
+    if (!matrix) return null;
+    const pos = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    const area = svg.viewBox.baseVal;
+    const {minMv,maxMv,maxAmps,left,right,top,bottom} = limitAxes;
+    return {
+      mv: minMv + (pos.x-left)*(maxMv-minMv)/(area.width-left-right),
+      amps: (area.height-bottom-pos.y)*maxAmps/(area.height-top-bottom),
+    };
+  };
+  const stop = () => {
+    const id = drag?.id;
+    drag = null;
+    if (id != null && svg.hasPointerCapture(id)) svg.releasePointerCapture(id);
+  };
+  svg.addEventListener("pointerdown", event => {
+    const target = event.target.closest("[data-limit-handle]");
+    const key = target?.dataset.limitHandle;
+    const p = graphDraft();
+    if (drag || !p || !key || event.button !== 0 || !event.isPrimary) return;
+    const offset = point(event);
+    if (!offset) return;
+    event.preventDefault();
+    target.focus();
+    const voltage = limitHandles[key].voltage;
+    drag = {id:event.pointerId, key, editor:state.protection, baseline:protectionBaseline(state.latest.telemetry.PRMS),
+      amps:p[key]-offset.amps, mv:voltage ? p[voltage]-offset.mv : 0};
+    svg.setPointerCapture(event.pointerId);
+  });
+  const move = event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const p = graphDraft();
+    if (!p || state.protection !== drag.editor || protectionBaseline(state.latest.telemetry.PRMS) !== drag.baseline) { stop(); return; }
+    const pos = point(event);
+    if (pos && Number.isFinite(pos.amps) && Number.isFinite(pos.mv))
+      adjustLimitHandle(drag.key, p, pos.amps+drag.amps, pos.mv+drag.mv);
+  };
+  svg.addEventListener("pointermove", move);
+  svg.addEventListener("pointerup", event => { if (drag?.id === event.pointerId) { move(event); stop(); } });
+  for (const name of ["pointercancel", "lostpointercapture"]) svg.addEventListener(name, event => {
+    if (drag?.id === event.pointerId) stop();
+  });
+  svg.addEventListener("keydown", event => {
+    const key = event.target.closest("[data-limit-handle]")?.dataset.limitHandle;
+    const p = graphDraft();
+    if (!key || !p || drag) return;
+    const step = event.shiftKey ? 10 : 1, voltage = limitHandles[key].voltage;
+    let amps = p[key], mv = p[voltage];
+    if (event.key === "ArrowUp") amps += step;
+    else if (event.key === "ArrowDown") amps -= step;
+    else if (voltage && event.key === "ArrowRight") mv += step;
+    else if (voltage && event.key === "ArrowLeft") mv -= step;
+    else return;
+    event.preventDefault();
+    adjustLimitHandle(key, p, amps, mv);
+  });
+}
+
+function renderLimitPreview(params, invalidDraft = false, editable = false) {
   const svg = $("limitChart");
   svg.toggleAttribute("hidden", !params);
   const width = svg.clientWidth || 450, height = svg.clientHeight || 220;
-  const signature = JSON.stringify([width, height, params, invalidDraft]);
+  const signature = JSON.stringify([width, height, params, invalidDraft, editable]);
   if (svg.dataset.signature === signature) return;
   svg.dataset.signature = signature;
+  const focusKey = document.activeElement?.dataset?.limitHandle;
+  svg.setAttribute("role", editable && params ? "group" : "img");
   svg.replaceChildren();
   $("curveZones").hidden = !params;
   $("limitChartStatus").textContent = invalidDraft ? "Enter valid limits to preview." : "";
@@ -1703,10 +1811,9 @@ function renderLimitPreview(params, invalidDraft = false) {
   $("normalZone").textContent = range(p.slcv, p.shcv);
   $("chargeZone").textContent = range(p.shcv, p.chcv);
   $("cutoffValues").textContent = `Low ${(p.clcv/1000).toFixed(3)} V · High ${(p.chcv/1000).toFixed(3)} V`;
-  const max = 300;
+  const {maxAmps:max, minMv, maxMv, left, top} = limitAxes;
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  const left = 38, right = width - 12, top = 44, bottom = height - 40;
-  const minMv = 2900, maxMv = 3700;
+  const right = width - limitAxes.right, bottom = height - limitAxes.bottom;
   const x = mv => left + (mv - minMv) / (maxMv - minMv) * (right-left);
   const y = amps => bottom - Math.max(0, Math.min(max, amps)) / max * (bottom-top);
   const label = (value, x, y, anchor = "middle") => svgPart(svg, "text", {x, y, "text-anchor":anchor, "font-size":12}, value);
@@ -1752,6 +1859,22 @@ function renderLimitPreview(params, invalidDraft = false) {
     label((mv/1000).toFixed(1), x(mv), bottom+17);
   }
   label("Cell voltage (V)", (left+right)/2, height-4);
+  if (!editable) return;
+  for (const [key, handle] of Object.entries(limitHandles)) {
+    const mv = handle.voltage ? p[handle.voltage] : key === "cnam" ? (minMv+p.clcv)/2 : (p.chcv+maxMv)/2;
+    const charge = key.startsWith("c");
+    const description = handle.label + " · " + p[key] + " A" + (handle.voltage ? " at " + (mv/1000).toFixed(3) + " V" : "");
+    const control = svgPart(svg, "g", {"data-limit-handle":key, tabindex:0, role:"slider",
+      class:"limit-handle " + (charge ? "charge-handle" : "discharge-handle"),
+      transform:`translate(${x(mv)} ${y(p[key])})`, "aria-label":handle.label, "aria-valuetext":description,
+      "aria-valuenow":p[key], "aria-valuemin":handle.normal ? p[handle.other]+1 : 0,
+      "aria-valuemax":handle.normal ? p[handle.max] : p[handle.other]-1,
+      "aria-orientation":"vertical", "aria-describedby":"limitHandleKeys"});
+    svgPart(control, "title", {}, description);
+    svgPart(control, "circle", {r:12,class:"handle-target"});
+    svgPart(control, "circle", {r:5,class:"handle-dot"});
+    if (focusKey === key) control.focus({preventScroll:true});
+  }
 }
 
 function protectionBaseline(actual) {
@@ -1833,7 +1956,7 @@ function renderProtection(snapshot) {
       actual.clcv >= 500 && actual.chcv <= 5000 && actual.clcv < actual.slcv && actual.slcv < actual.shcv && actual.shcv < actual.chcv &&
       0 <= actual.csam && actual.csam < actual.cnam && actual.cnam <= 300 && 0 <= actual.dsam && actual.dsam < actual.dnam && actual.dnam <= 300)
     preview = actual;
-  renderLimitPreview(preview, !preview && editor.edited.size > 0);
+  renderLimitPreview(preview, !preview && editor.edited.size > 0, canEdit && receipt.current && !editor.review);
   if (!editor.busy && editor.review && (draft.payload !== editor.review.payload || protectionBaseline(actual) !== editor.review.baseline)) {
     editor.review = null;
     editor.message = "Settings changed. Review your edits again.";
@@ -2223,6 +2346,7 @@ async function boot() {
     applyTheme();
   });
   setupHeatmapInteraction();
+  bindLimitGraph();
   $("operationToggle").addEventListener("click", submitMasterEnable);
   $("readProtection").addEventListener("click", () => protectionAction("read"));
   $("protectionForm").addEventListener("submit", event => { event.preventDefault(); protectionAction("review"); });
@@ -2238,9 +2362,7 @@ async function boot() {
     renderProtection(state.latest);
   });
   for (const key of Object.keys(limitFields)) $("limit" + key.toUpperCase()).addEventListener("input", () => {
-    const editor = state.protection;
-    editor.editVersion++; editor.edited.add(key); editor.unresolved.delete(key); editor.confirmedDraft?.delete(key); editor.review = null; editor.message = "";
-    renderProtection(state.latest);
+    editProtectionFields([key]);
   });
   $("geometryForm").addEventListener("submit", event => {
     event.preventDefault();

@@ -17,6 +17,13 @@ Keep interface copy concise and operator-facing. Label controls and report outco
 
 The plot beside **Protection limits** updates as you edit. Its vertical axis stays at 0–300 A as limits change. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. The voltage axis spans 2.9–3.7 V with 0.1 V ticks. Red vertical lines mark the firmware’s reported low and high hard cutoffs within that range. The legend lists both voltages. A dashed curve and diagonal hatching identify discharge. A solid curve and dotted taper region identify charge. The normal band has a plain fill. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
 
+On a verified, editable controller, drag a normal-current dot vertically to change
+amperes. A taper dot adjusts its recovery voltage horizontally and its taper current
+vertically. Both the graph and input fields show the same draft. Tab to a dot and
+use the arrow keys for steps of 1 A or 1 mV, or hold Shift for steps of ten.
+The red hard cutoffs stay fixed. **Discard edits** restores the BMS readings.
+**Review changes** and **Set on device** remain separate operator actions.
+
 Invalid or incomplete proposals clear the curves. Editing the preview sends no command. A source comparison against Central’s compiled voltage policy covered 23,436 direction/voltage comparisons across 18 parameter sets, including adjacent thresholds and zero taper current.
 
 Under **Cell configuration**, each geometry input has its own BMS readback.

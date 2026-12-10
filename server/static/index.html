@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=24" />
+    <link rel="stylesheet" href="/static/styles.css?v=25" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -207,6 +207,7 @@
             </form>
             <figure class="limit-preview">
               <figcaption>Voltage-only current limits</figcaption>
+              <span id="limitHandleKeys" hidden>Up and down adjust amperes. On taper points, left and right adjust millivolts. Hold Shift for steps of ten.</span>
               <svg id="limitChart" viewBox="0 0 450 220" role="img" aria-label="Draft voltage-only current limits"></svg>
               <div id="curveZones" hidden>
                 <dl class="curve-zones">
@@ -392,6 +393,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=35"></script>
+    <script src="/static/app.js?v=36"></script>
   </body>
 </html>
