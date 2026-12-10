@@ -1762,11 +1762,14 @@ function adjustLimitHandle(key, p, amps, mv) {
 function bindLimitGraph() {
   const svg = $("limitChart");
   let drag = null;
-  const point = event => {
+  const geometry = () => {
     const matrix = svg.getScreenCTM();
     if (!matrix) return null;
-    const pos = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
-    const area = svg.viewBox.baseVal;
+    const {width, height} = svg.viewBox.baseVal;
+    return {inverse:matrix.inverse(), width, height};
+  };
+  const point = (event, area) => {
+    const pos = new DOMPoint(event.clientX, event.clientY).matrixTransform(area.inverse);
     const {minMv,maxMv,maxAmps,left,right,top,bottom} = limitAxes;
     return {
       mv: minMv + (pos.x-left)*(maxMv-minMv)/(area.width-left-right),
@@ -1783,12 +1786,15 @@ function bindLimitGraph() {
     const key = target?.dataset.limitHandle;
     const p = graphDraft();
     if (drag || !p || !key || event.button !== 0 || !event.isPrimary) return;
-    const offset = point(event);
-    if (!offset) return;
+    const area = geometry();
+    if (!area) return;
+    const offset = point(event, area);
     event.preventDefault();
     target.focus();
     const voltage = limitHandles[key].voltage;
-    drag = {id:event.pointerId, key, editor:state.protection, baseline:protectionBaseline(state.latest.telemetry.PRMS),
+    // Unsent readbacks can wrap and resize the chart. Keep the gesture's scale
+    // fixed so that reflow cannot change its amperes/millivolts mid-drag.
+    drag = {id:event.pointerId, key, area, editor:state.protection, baseline:protectionBaseline(state.latest.telemetry.PRMS),
       amps:p[key]-offset.amps, mv:voltage ? p[voltage]-offset.mv : 0};
     svg.setPointerCapture(event.pointerId);
   });
@@ -1796,7 +1802,7 @@ function bindLimitGraph() {
     if (!drag || drag.id !== event.pointerId) return;
     const p = graphDraft();
     if (!p || state.protection !== drag.editor || protectionBaseline(state.latest.telemetry.PRMS) !== drag.baseline) { stop(); return; }
-    const pos = point(event);
+    const pos = point(event, drag.area);
     if (pos && Number.isFinite(pos.amps) && Number.isFinite(pos.mv))
       adjustLimitHandle(drag.key, p, pos.amps+drag.amps, pos.mv+drag.mv);
   };

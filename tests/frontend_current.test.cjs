@@ -1629,6 +1629,21 @@ test('graph pointer edits draft amperes and millivolts, preserves offsets and st
   assert.equal(captured(),null); assert.equal(view.elements.get('limitCSAM').value,'135');
 });
 
+test('graph drag keeps its scale when unsent readbacks resize the preview', ()=>{
+  const {view,svg,event}=graphEditor();
+  const pos=v=>38+(v-2900)/800*(438-50);
+  const y=a=>344-a;
+  svg.handlers.pointerdown(event('csam',pos(3400),y(150)));
+  svg.handlers.pointermove(event('csam',pos(3405),y(145)));
+  // The browser may reflow the figure after adding the Unsent prefix.
+  svg.viewBox.baseVal.width=450;
+  svg.viewBox.baseVal.height=410;
+  svg.getScreenCTM=()=>({inverse:()=>({x:31,y:50,scale:2})});
+  svg.handlers.pointerup(event('csam',pos(3410),y(140)));
+  assert.equal(view.elements.get('limitCSAM').value,'140');
+  assert.equal(view.elements.get('limitSHCV').value,'3.410');
+});
+
 test('limit handles follow typed edits, keyboard steps and wire bounds; read-only and invalid graphs have no handles', ()=>{
   const {view,data,svg,handle,event}=graphEditor();
   for(const key of ['cnam','dnam','csam','dsam']) assert.equal(handle(key).attributes.role,'slider');

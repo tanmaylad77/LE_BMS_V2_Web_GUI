@@ -1048,6 +1048,9 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 #limitChart .charge-dot { fill: var(--limit-charge); fill-opacity: .55; }
 @media (max-width: 880px) {
   .dashboard-charts, .protection-layout { grid-template-columns: minmax(0, 1fr); }
+  /* A stacked figure has no neighbouring form height to stretch against. */
+  .limit-preview { grid-template-rows: auto 280px auto auto; }
+  #limitChart { height: 280px; min-height: 0; }
 }
 
 #limitChart .normal-zone { fill: var(--muted); fill-opacity: .14; }
