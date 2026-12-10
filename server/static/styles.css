@@ -309,18 +309,16 @@ body.light .brand img { filter: brightness(0); }
   display: block;
 }
 
-#dashboardApp:not([hidden]) { animation: dashboard-reveal 1.5s ease-in-out; }
+#dashboardApp:not([hidden]) { animation: dashboard-reveal 1s ease-in-out; }
 @keyframes dashboard-reveal {
   from { opacity: 0; }
   to { opacity: 1; }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .page.active { animation: page-enter 160ms ease-out; }
-  @keyframes page-enter {
-    from { opacity: .6; transform: translateY(5px); }
-    to { opacity: 1; transform: none; }
-  }
+.page.active { animation: page-enter 160ms ease-out; }
+@keyframes page-enter {
+  from { opacity: .6; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
 }
 
 .panel {
@@ -936,7 +934,7 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
   .protection-fields, .cell-voltage-settings { grid-template-columns: minmax(0, 1fr); }
 }
 #protectionForm input[type="number"] { min-height: 46px; padding: 6px 10px; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
-#protectionForm input[data-unsent], #geometryForm input[data-unsent] { border-color: var(--bad); color: var(--bad); }
+#protectionForm input[data-unsent], #geometryForm input[data-unsent], #shuntDirection[data-unsent], #capacityInput[data-unsent] { border-color: var(--bad); color: var(--bad); }
 .device-limit {
   display: block;
   min-width: 0;
@@ -956,7 +954,8 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
   border-color: var(--good);
   background: color-mix(in srgb, var(--good) 20%, var(--panel));
 }
-.geometry-form .device-limit { margin-top: 0; }
+.settings-columns .device-limit { margin-top: 0; }
+#shuntDirectionStatus { justify-self: start; }
 .device-limit[data-stale] { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 20%, var(--panel)); }
 .device-limit[data-unsent] { color: var(--bad); border-color: var(--bad); }
 #protectionForm, #protectionReview[open] { display: grid; gap: 16px; }

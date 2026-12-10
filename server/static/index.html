@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=32" />
+    <link rel="stylesheet" href="/static/styles.css?v=33" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -250,7 +250,7 @@
         <p id="settingsWriteStatus" class="muted" role="status"></p>
         <div class="settings-columns">
           <section class="panel current-controls" id="cellSettings">
-            <div class="panel-head"><h2>Cell configuration</h2><span>Capacity · <strong id="capacityValue">--</strong></span></div>
+            <div class="panel-head"><h2>Cell configuration</h2><strong id="capacityValue" class="device-limit" title="Current pack capacity">Current: Unavailable</strong></div>
             <div id="packConfiguration" class="pack-settings" hidden>
               <form id="geometryForm" class="geometry-form">
                 <label>Cell capacity (Ah)<input id="cellCapacityInput" type="number" min="1" max="2000" step="1" required aria-describedby="geometry-cell" /><small id="geometry-cell" class="device-limit"></small></label>
@@ -258,7 +258,7 @@
                 <label>Cells in parallel<input id="parallelInput" type="number" min="1" max="24" step="1" required aria-describedby="geometry-parallel" /><small id="geometry-parallel" class="device-limit"></small></label>
                 <button id="applyGeometry" type="submit">Save configuration</button>
               </form>
-              <p id="packCapacityPreview" class="muted"></p>
+              <p id="geometryError" class="error-text"></p>
             </div>
             <form id="capacityForm" class="command-form">
               <label>Capacity (Ah)<input id="capacityInput" type="number" min="1" max="2000" step="1" required /></label>
@@ -281,10 +281,10 @@
             </div>
             <div id="directionSettings" class="pack-settings" hidden>
               <form id="directionForm" class="command-form">
-                <label>Shunt direction<select id="shuntDirection" required><option value="">Choose direction</option><option value="0">Normal</option><option value="1">Reversed</option></select></label>
+                <label>Shunt direction<select id="shuntDirection" aria-describedby="shuntDirectionStatus" required><option value="">Choose direction</option><option value="0">Normal</option><option value="1">Reversed</option></select></label>
                 <button id="applyDirection" type="submit">Apply direction</button>
               </form>
-              <p id="shuntDirectionStatus" class="muted">Controller direction unavailable.</p>
+              <span id="shuntDirectionStatus" class="device-limit">Current: Unavailable</span>
             </div>
           </section>
         </div>
@@ -406,6 +406,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=40"></script>
+    <script src="/static/app.js?v=41"></script>
   </body>
 </html>

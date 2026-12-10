@@ -734,11 +734,12 @@ test('geometry is firmware-backed, preview is parallel only, and direction never
   assert.equal(view.elements.get('cellCapacityInput').value,'314');
   assert.equal(view.elements.get('parallelInput').value,'6');
   assert.equal(view.elements.get('shuntDirection').value,'1');
-  assert.match(view.elements.get('packCapacityPreview').textContent,/1884 Ah/);
+  assert.equal(view.elements.get('capacityValue').textContent,'Current: 1884 Ah');
+  assert.equal(view.elements.get('geometryError').textContent,'');
   assert.equal(currentChart(view).values[1],-1.23);
   view.elements.get('parallelInput').value='7';
-  vm.runInContext('renderPackPreview()',view.context);
-  assert.match(view.elements.get('packCapacityPreview').textContent,/up to 2000 Ah/);
+  vm.runInContext('state.configEdited.add("parallelInput"); renderPackPreview()',view.context);
+  assert.match(view.elements.get('geometryError').textContent,/up to 2000 Ah/);
   data.command_control.measurement_revision=1;
   data.derived.shunts[1].raw_fresh=false;view.run(data);
   assert.equal(currentChart(view).values[1],null);
@@ -1438,7 +1439,7 @@ test('only a verified active serial connection gets the green port label', () =>
 });
 
 test('geometry write needs a confirmed matching readback before it can show a match', async () => {
-  for (const outcome of ['match','mismatch','uncertain']) {
+  for (const outcome of ['match','mismatch','wrong-read','uncertain']) {
     const view=dashboard(), data=settingsSnapshot();
     data.profile.features.pack_config=true;
     data.telemetry.PCFG={cell:200,series:16,parallel:4,pack:800,known:true};
@@ -1454,9 +1455,11 @@ test('geometry write needs a confirmed matching readback before it can show a ma
           report({command,status:'uncertain'});throw Error('uncertain');
         }
       } else {
-        data.telemetry.PCFG.cell=outcome==='match'?220:210;
+        data.telemetry.PCFG.cell=outcome==='mismatch'?210:220;
         data.telemetry.PCFG.pack=data.telemetry.PCFG.cell*4;
         data.updated_at.PCFG=new Date().toISOString();
+        const cell=outcome==='wrong-read'?210:data.telemetry.PCFG.cell;
+        return {operation:{status:'confirmed',command,reply:`OK+PCFG=cell=${cell},series=16,parallel=4,pack=${cell*4},known=1`}};
       }
       return {operation:{status:'confirmed',command}};
     };
@@ -1491,7 +1494,7 @@ test('stale readbacks stay amber beside red drafts; uncertain writes stay explic
     assert.ok(!('data-unsent' in read.attributes) && !('data-match' in read.attributes));
     assert.ok('data-unsent' in view.elements.get(input).attributes);
   }
-  view.run(data,'state.geometryUnverified=true; state.protection.unresolved.add("cnam"); refreshAgeChips()');
+  view.run(data,'state.packChecks.PCFG="Unverified edit"; state.protection.unresolved.add("cnam"); refreshAgeChips()');
   for(const [box] of fields){
     const read=view.elements.get(box);
     assert.match(read.textContent,/Unverified edit.*Stale/);
@@ -1730,7 +1733,8 @@ test('pack geometry uses only the live verified capacity capability and limits n
     view.run(data,'renderPackPreview(snapshot)');
     return !view.elements.get('applyGeometry').disabled;
   }
-  assert.ok(draft(314,24)); assert.match(view.elements.get('packCapacityPreview').textContent,/7536 Ah/);
+  assert.ok(draft(314,24)); assert.equal(view.elements.get('geometryError').textContent,'');
+  assert.equal(view.elements.get('capacityValue').textContent,'Current: Unavailable');
   assert.ok(draft(2000,5)); assert.equal(draft(1,25),false); assert.equal(draft(2000,6),false);
   data.connection.disconnecting=true; view.run(data); assert.equal(draft(314,24),false);
   data.connection.disconnecting=false; data.command_control.capabilities=['txn_pcfg'];
@@ -1794,4 +1798,61 @@ test('Pack status follows verified live direction and expires even when no snaps
   }
   advance(2500); view.run(data,'refreshAgeChips()'); check('Charging');
   advance(501); view.run(data,'refreshAgeChips()'); check('Unavailable');
+});
+
+test('capacity and direction boxes use verified receipts, preserve drafts and mark stale reads', () => {
+  const data=v1Snapshot(), view=dashboard(), now=Date.now(), stamp=new Date(now).toISOString();
+  const advance=clock(view,now);
+  Object.assign(data.profile.features,{pack_config:true,direction:true});
+  Object.assign(data.telemetry,{CAPA:900,PCFG:{known:true,cell:314,series:16,parallel:6,pack:1884},SDIR:0});
+  Object.assign(data.updated_at,{PCFG:stamp,SDIR:stamp,CAPA:new Date(now-1000).toISOString()});
+  view.run(data);
+  const cap=view.elements.get('capacityValue'), dir=view.elements.get('shuntDirectionStatus');
+  assert.equal(cap.textContent,'Current: 1884 Ah'); assert.equal(dir.textContent,'Current: Normal');
+  assert.ok('data-match' in cap.attributes && 'data-match' in dir.attributes);
+  view.run(data,'$("parallelInput").value="5"; $("shuntDirection").value="1"; state.configEdited.add("parallelInput"); state.configEdited.add("shuntDirection"); renderPackPreview()');
+  assert.equal(cap.textContent,'Current: 1884 Ah · Unsent'); assert.equal(dir.textContent,'Current: Normal · Unsent');
+  assert.ok(!('data-match' in cap.attributes) && !('data-match' in dir.attributes));
+  advance(60001); view.run(data,'refreshAgeChips()');
+  for (const box of [cap,dir]) {
+    assert.match(box.textContent,/Stale/); assert.ok('data-stale' in box.attributes);
+  }
+  const later=new Date(now+60001).toISOString();
+  data.updated_at.CAPA=data.updated_at.SDIR=later; data.telemetry.CAPA=850; data.telemetry.SDIR=1;
+  view.run(data);
+  assert.equal(cap.textContent,'Current: 850 Ah · Unsent'); assert.equal(dir.textContent,'Current: Reversed');
+  assert.ok('data-match' in dir.attributes);
+  assert.equal(view.elements.get('parallelInput').value,'5');
+  data.command_control.verified=false; view.run(data);
+  assert.match(cap.textContent,/Current: Unavailable/); assert.match(dir.textContent,/Current: Unavailable/);
+  assert.ok(!('data-match' in cap.attributes) && !('data-match' in dir.attributes));
+});
+
+test('capacity and direction writes need correlated success, matching read reply and current device state', async () => {
+  for (const [key, old, proposed, boxId] of [['SDIR',0,1,'shuntDirectionStatus'],['CAPA',800,900,'capacityValue']]) {
+    for (const outcome of ['ok','wrong-read','uncertain']) {
+      const data=v1Snapshot(), view=dashboard();
+      data.profile.features.direction=true;
+      data.telemetry[key]=old; data.updated_at[key]=new Date().toISOString();
+      view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+      const box=view.elements.get(boxId);
+      view.context.request=async (path,opts,report)=>{
+        if(path==='/api/state') return data;
+        const cmd=JSON.parse(opts.body).command;
+        if(cmd.startsWith('SET')) {
+          assert.match(box.textContent,/Checking readback/); assert.ok(!('data-match' in box.attributes));
+          if(outcome==='uncertain') {report({command:cmd,status:'uncertain'});throw Error('uncertain');}
+          return {operation:{command:cmd,status:'confirmed'}};
+        }
+        data.telemetry[key]=proposed; data.updated_at[key]=new Date().toISOString();
+        return {operation:{command:cmd,status:'confirmed',reply:'OK+'+key+'='+(outcome==='ok'?proposed:old)}};
+      };
+      await vm.runInContext(`api=request; sendPackCommand("SET+${key}=${proposed}", "GET+${key}")`,view.context);
+      if(outcome==='ok') assert.ok('data-match' in box.attributes);
+      else {
+        data.telemetry[key]=proposed;view.run(data);
+        assert.match(box.textContent,/Unverified edit/); assert.ok(!('data-match' in box.attributes));
+      }
+    }
+  }
 });

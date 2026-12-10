@@ -5,7 +5,7 @@ const state = {
   logBaseline: [], loginBusy: false, logoutPending: null,
   latest: null, snapshotClock: null,
   currentHold: null, currentPlotReceipts: null,
-  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), geometryUnverified: false, operationPending: null,
+  settingsRequest: 0, configBusy: false, configDraftKey: null, configEdited: new Set(), packChecks: {}, operationPending: null,
   logKeys: [],
   heatmapHover: null,
   lastTempUpdatedAt: null,
@@ -339,7 +339,7 @@ function applyPermissions() {
   const supportsWrite = key => state.latest?.command_control?.capabilities === undefined || state.latest.command_control.capabilities.includes(`txn_${key.toLowerCase()}`);
   const canAnchor = supportsWrite("PSOC");
   $("socForm").hidden = !canAnchor;
-  for (const key of ["CAPA", "PSOC"]) for (const element of document.querySelectorAll(key === "CAPA" ? "#capacityForm input, #capacityForm button" : "#socForm input, #socForm button")) element.disabled = !operator || !connected || paused || !supportsWrite(key);
+  for (const key of ["CAPA", "PSOC"]) for (const element of document.querySelectorAll(key === "CAPA" ? "#capacityForm input, #capacityForm button" : "#socForm input, #socForm button")) element.disabled = !operator || !connected || paused || !supportsWrite(key) || (key === "CAPA" && state.configBusy);
   for (const element of document.querySelectorAll("[data-command], #commandForm input, #commandForm button, #refreshCapture")) element.disabled = !operator || !connected || element.dataset?.command && state.latest?.profile?.commands && !state.latest.profile.commands.includes(element.dataset.command);
   for (const element of document.querySelectorAll("#connect, #manualPort, #portSelect")) element.disabled = !operator || state.connectionBusy || state.latest?.connection?.disconnecting === true;
   $("disconnect").disabled = !operator || state.connectionBusy;
@@ -384,18 +384,19 @@ function clearAccount(message = "") {
   $("voltageChart").setAttribute("aria-label", "Cell voltages");
   state.currentHold = null;
   state.currentPlotReceipts = null;
-  for (const [key, inputId] of geometryFields) {
-    $(inputId).removeAttribute("data-unsent");
-    const box = $("geometry-" + key);
+  for (const id of [...geometryFields.map(([, input]) => input), "shuntDirection", "capacityInput"]) $(id).removeAttribute("data-unsent");
+  for (const id of [...geometryFields.map(([key]) => "geometry-" + key), "capacityValue", "shuntDirectionStatus"]) {
+    const box = $(id);
     box.textContent = "";
     box.removeAttribute("data-stale");
     box.removeAttribute("data-match");
     box.removeAttribute("data-unsent");
   }
+  state.packChecks = {};
   clearProtection();
   state.operationPending = null;
   state.configBusy = false; state.configDraftKey = null; state.configEdited.clear();
-  for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
+  for (const id of ["cellCapacityInput", "parallelInput", "capacityInput", "shuntDirection"]) $(id).value = "";
   state.logKeys = [];
   state.logBaseline = [];
   state.portEdited = false;
@@ -440,7 +441,7 @@ async function startAccount(account) {
   state.auth = account;
   $("loginPanel").hidden = true;
   $("dashboardApp").hidden = false;
-  $("accountStatus").textContent = `${account.username} · ${account.role}`;
+  $("accountStatus").textContent = `User: ${account.username}`;
   applyPermissions();
   // Bindings already exist: network failures must leave logout and retry usable.
   try {
@@ -562,7 +563,6 @@ function render(snapshot) {
   renderBNode(derived.b_node || {}, snapshot);
   renderRtc(snapshot);
   renderCurrent(snapshot);
-  $("capacityValue").textContent = formatValue(telemetry.CAPA, "Ah");
   $("currentDebug").textContent = telemetry.CDBG ? JSON.stringify(telemetry.CDBG, null, 2) : "No diagnostic data";
   renderCharts(telemetry, derived.cells || [], updatedAt);
   renderLog(snapshot.raw_log || []);
@@ -1920,7 +1920,7 @@ function protectionReceipt(snapshot, key) {
   const at = Date.parse(snapshot.updated_at?.[key]);
   const start = Date.parse(snapshot.connection?.last_connected_at);
   const age = receiptAge(snapshot, snapshot.updated_at?.[key]);
-  if (!snapshot.connection?.connected || !snapshot.connection.verified || snapshot.connection.disconnecting || !(age >= 0) || at < start) return {label: "Unavailable", current: false};
+  if (!snapshot.connection?.connected || !snapshot.connection.verified || snapshot.command_control?.verified === false || snapshot.connection.disconnecting || !(age >= 0) || at < start) return {label: "Unavailable", current: false};
   const current = age < 60000;
   return {at, label: current ? "Current" : "Stale", current};
 }
@@ -2145,13 +2145,14 @@ function renderPackSettings(snapshot) {
     connection.last_connected_at, snapshot.command_control?.generation, snapshot.profile?.name]);
   if (state.configDraftKey !== draftKey) {
     state.configDraftKey = draftKey;
+    state.configBusy = false;
+    state.operationPending = null;
     $("settingsResult").textContent = $("currentControlError").textContent = "";
     state.configEdited.clear();
-    state.geometryUnverified = false;
-    for (const id of ["cellCapacityInput", "parallelInput", "shuntDirection"]) $(id).value = "";
+    state.packChecks = {};
+    for (const id of ["cellCapacityInput", "parallelInput", "capacityInput", "shuntDirection"]) $(id).value = "";
   }
-  const currentConnection = key => snapshot.updated_at?.[key] && (!snapshot.connection?.last_connected_at || snapshot.updated_at[key] >= snapshot.connection.last_connected_at);
-  const config = currentConnection("PCFG") ? snapshot.telemetry?.PCFG : null;
+  const config = protectionReceipt(snapshot, "PCFG").at ? snapshot.telemetry?.PCFG : null;
   $("capacityInput").max = String(maxPackAh(snapshot));
   $("capacityForm").hidden = features.pack_config === true && config?.known === true;
   $("readGeometry").hidden = !features.pack_config;
@@ -2159,9 +2160,6 @@ function renderPackSettings(snapshot) {
   for (const [key, id] of geometryFields) {
     if (!state.configEdited.has(id)) $(id).value = config?.known && Number.isInteger(config[key]) ? String(config[key]) : key === "series" ? "16" : "";
   }
-  const direction = currentConnection("SDIR") ? snapshot.telemetry?.SDIR : null;
-  $("shuntDirectionStatus").textContent = direction === 0 ? "Controller direction: normal" : direction === 1 ? "Controller direction: reversed" : "Controller direction unavailable.";
-  if (!state.configEdited.has("shuntDirection") && (direction === 0 || direction === 1)) $("shuntDirection").value = String(direction);
   renderPackPreview(snapshot);
 }
 
@@ -2179,28 +2177,62 @@ function geometryValid() {
 const geometryFields = [["cell", "cellCapacityInput"], ["series", "seriesInput"], ["parallel", "parallelInput"]];
 
 function renderPackPreview(snapshot = state.latest) {
-  const cell = Number($("cellCapacityInput").value), parallel = Number($("parallelInput").value);
   const valid = geometryValid();
   const read = protectionReceipt(snapshot, "PCFG");
   const config = snapshot.telemetry?.PCFG;
+  const healthy = !snapshot.command_control?.writes_paused && snapshot.telemetry?.SOUR?.settings_fault !== true && snapshot.derived?.integration?.settings_fault !== true;
+  let geometryDirty = false;
   for (const [key, id] of geometryFields) {
     const note = $("geometry-" + key), input = $(id);
     const known = config?.known === true && Number.isInteger(config[key]) && Number.isFinite(read.at);
     const edited = state.configEdited.has(id);
     const equal = known && input.value !== "" && Number(input.value) === config[key];
     const dirty = edited && (!equal || !valid);
-    const status = state.geometryUnverified ? (state.configBusy ? "Checking readback" : "Unverified edit") : dirty ? "Unsent" : "";
-    const stale = !state.geometryUnverified && known && read.label === "Stale";
-    input.toggleAttribute("data-unsent", dirty || (edited && state.geometryUnverified));
+    geometryDirty ||= dirty;
+    const status = state.packChecks.PCFG || (dirty ? "Unsent" : "");
+    const stale = !state.packChecks.PCFG && known && read.label === "Stale";
+    input.toggleAttribute("data-unsent", dirty || (edited && !!state.packChecks.PCFG));
     note.toggleAttribute("data-stale", stale);
     note.toggleAttribute("data-unsent", !!status && !stale);
-    note.toggleAttribute("data-match", equal && valid && read.current && !status && !state.configBusy &&
-      !snapshot.command_control?.writes_paused && snapshot.telemetry?.SOUR?.settings_fault !== true && snapshot.derived?.integration?.settings_fault !== true);
+    note.toggleAttribute("data-match", equal && valid && read.current && !status && !state.configBusy && healthy);
     note.textContent = [status, "Currently: " + (known ? config[key] + (key === "cell" ? " Ah" : "") : "Unavailable"),
       known && !read.current ? read.label : ""].filter(Boolean).join(" · ");
   }
-  $("packCapacityPreview").textContent = valid ? `Pack capacity: ${cell * parallel} Ah` : `Use 1–2000 Ah per cell and 1–24 parallel, up to ${maxPackAh(snapshot)} Ah total.`;
+  $("geometryError").textContent = geometryDirty && !valid ? `Use 1–2000 Ah per cell and 1–24 parallel, up to ${maxPackAh(snapshot)} Ah total.` : "";
+
+  const capaRead = protectionReceipt(snapshot, "CAPA");
+  const capa = snapshot.telemetry?.CAPA;
+  const validAh = ah => Number.isInteger(ah) && ah >= 1 && ah <= maxPackAh(snapshot);
+  const fromConfig = controllerFeatures(snapshot).pack_config && read.at && validAh(config?.pack) &&
+    (!capaRead.at || !validAh(capa) || read.at > capaRead.at);
+  const ah = fromConfig ? config.pack : capa;
+  const capacity = validAh(ah) ? ah + " Ah" : null;
+  const directDirty = !$("capacityForm").hidden && state.configEdited.has("capacityInput") &&
+    ($("capacityInput").value === "" || Number($("capacityInput").value) !== ah);
+  $("capacityInput").toggleAttribute("data-unsent", directDirty || !!state.packChecks.CAPA);
+  renderCurrentBox("capacityValue", capacity, fromConfig ? read : capaRead, geometryDirty || directDirty,
+    state.packChecks.PCFG || state.packChecks.CAPA, healthy);
+
+  const dirRead = protectionReceipt(snapshot, "SDIR");
+  const dir = dirRead.at ? snapshot.telemetry?.SDIR : null;
+  const direction = dir === 0 ? "Normal" : dir === 1 ? "Reversed" : null;
+  const select = $("shuntDirection");
+  const edited = state.configEdited.has("shuntDirection");
+  if (!edited) select.value = direction ? String(dir) : "";
+  const dirty = edited && (!direction || select.value !== String(dir));
+  select.toggleAttribute("data-unsent", dirty || !!state.packChecks.SDIR);
+  renderCurrentBox("shuntDirectionStatus", direction, dirRead, dirty, state.packChecks.SDIR, healthy);
   applyPermissions();
+}
+
+function renderCurrentBox(id, value, read, dirty, check, healthy) {
+  const box = $(id);
+  const known = value !== null && Number.isFinite(read.at);
+  const stale = known && !read.current;
+  box.textContent = ["Current: " + (known ? value : "Unavailable"), stale ? read.label : "", check || (dirty ? "Unsent" : "")].filter(Boolean).join(" · ");
+  box.toggleAttribute("data-match", known && read.current && healthy && !dirty && !check);
+  box.toggleAttribute("data-stale", stale);
+  box.toggleAttribute("data-unsent", !stale && (!!check || dirty));
 }
 
 async function sendPackCommand(command, readback) {
@@ -2208,11 +2240,13 @@ async function sendPackCommand(command, readback) {
   const epoch = state.sessionEpoch;
   const controller = state.configDraftKey;
   const sequence = ++state.settingsRequest;
-  const geometry = command.startsWith("SET+PCFG=");
+  const key = readback.slice(4);
+  const check = ["SDIR", "PCFG", "CAPA"].includes(key);
+  const previousCheck = state.packChecks[key];
   if (command === "SET+OPER=1") state.operationPending = "Enabling…";
   if (command === "SET+OPER=0") state.operationPending = "Disabling…";
   state.configBusy = true;
-  if (geometry) { state.geometryUnverified = true; renderPackPreview(); }
+  if (check) { state.packChecks[key] = "Checking readback"; renderPackPreview(); }
   $("currentControlError").textContent = $("settingsResult").textContent = "";
   applyPermissions();
   let operation;
@@ -2225,28 +2259,39 @@ async function sendPackCommand(command, readback) {
     const result = await api("/api/command", {method:"POST", body:JSON.stringify({command})}, report);
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     if (!result.operation) throw new Error("No confirmation received.");
-    if (!geometry && sequence === state.settingsRequest) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
+    if (!check && sequence === state.settingsRequest) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
     const read = await api("/api/command", {method:"POST", body:JSON.stringify({command:readback})});
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     const snapshot = await api("/api/state");
     if (epoch === state.sessionEpoch) {
       render(snapshot);
-      if (geometry && controller === state.configDraftKey) {
-        const config = state.latest?.telemetry?.PCFG;
-        state.geometryUnverified = !(result.operation.command === command && result.operation.status === "confirmed" &&
-          read.operation?.command === readback && read.operation?.status === "confirmed" && config?.known &&
-          protectionReceipt(state.latest, "PCFG").current && command === `SET+PCFG=${config.cell}:${config.series}:${config.parallel}`);
-        if (state.geometryUnverified) throw new Error("Cell configuration readback did not confirm these values.");
+      if (check && controller === state.configDraftKey) {
+        const value = state.latest?.telemetry?.[key];
+        const reported = key === "PCFG" ? (value?.known ? `${value.cell}:${value.series}:${value.parallel}` : null) : value;
+        const expectedReply = key === "PCFG" && value?.known
+          ? `OK+PCFG=cell=${value.cell},series=${value.series},parallel=${value.parallel},pack=${value.pack},known=1`
+          : `OK+${key}=${value}`;
+        if (result.operation.command !== command || result.operation.status !== "confirmed" ||
+            read.operation?.command !== readback || read.operation?.status !== "confirmed" ||
+            read.operation.reply !== expectedReply ||
+            !protectionReceipt(state.latest, key).current || command !== `SET+${key}=${reported}`) {
+          throw new Error("Controller readback did not confirm the requested " + readNames[key] + ".");
+        }
+        delete state.packChecks[key];
       }
       if (sequence === state.settingsRequest && controller === state.configDraftKey) $("settingsResult").textContent = lastAction(result.operation, actionDescription(result.operation));
     }
   } catch (error) {
+    if (check && epoch === state.sessionEpoch && controller === state.configDraftKey) {
+      if (operation?.command === command && operation.status === "rejected" && !previousCheck) delete state.packChecks[key];
+      else state.packChecks[key] = "Unverified edit";
+    }
     if (sequence === state.settingsRequest && epoch === state.sessionEpoch && controller === state.configDraftKey) {
       if (operation?.status === "pending") $("settingsResult").textContent = lastAction(operation, "Outcome unknown");
       $("currentControlError").textContent = error.message;
     }
   } finally {
-    if (epoch === state.sessionEpoch) { state.operationPending = null; state.configBusy = false; if (state.latest) renderPackSettings(state.latest); applyPermissions(); }
+    if (epoch === state.sessionEpoch && controller === state.configDraftKey) { state.operationPending = null; state.configBusy = false; if (state.latest) renderPackSettings(state.latest); applyPermissions(); }
   }
 }
 
@@ -2267,14 +2312,16 @@ async function sendCurrentCommand(command, fromSettings = true) {
     const result = await api("/api/command", { method: "POST", body: JSON.stringify({ command }) }, report);
     if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
     if (!result.operation) throw new Error("No confirmation received.");
-    if (command === "GET+PCFG" && result.operation.command === command && result.operation.status === "confirmed") {
+    const key = command.slice(4);
+    const reviewRead = command === "GET+PCFG" || (state.packChecks[key] && ["GET+CAPA", "GET+SDIR"].includes(command));
+    if (reviewRead && result.operation.command === command && result.operation.status === "confirmed") {
       const snapshot = await api("/api/state");
       if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
       render(snapshot);
       if (controller !== state.configDraftKey) return;
-      if (protectionReceipt(state.latest, "PCFG").current && !state.latest.command_control?.writes_paused &&
-          state.latest.telemetry?.PCFG?.known && !state.configBusy) {
-        state.geometryUnverified = false;
+      if (protectionReceipt(state.latest, key).current && !state.latest.command_control?.writes_paused &&
+          (key !== "PCFG" || state.latest.telemetry?.PCFG?.known) && !state.configBusy) {
+        delete state.packChecks[key];
         renderPackPreview();
       }
     }
@@ -2421,10 +2468,11 @@ async function boot() {
     sendPackCommand(`SET+SDIR=${$("shuntDirection").value}`, "GET+SDIR");
   });
   for (const id of ["cellCapacityInput", "parallelInput"]) $(id).addEventListener("input", () => { state.configEdited.add(id); renderPackPreview(); });
-  $("shuntDirection").addEventListener("change", () => state.configEdited.add("shuntDirection"));
+  $("shuntDirection").addEventListener("change", () => { state.configEdited.add("shuntDirection"); renderPackPreview(); });
+  $("capacityInput").addEventListener("input", () => { state.configEdited.add("capacityInput"); renderPackPreview(); });
   $("capacityForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    sendCurrentCommand(`SET+CAPA=${$("capacityInput").value}`);
+    sendPackCommand(`SET+CAPA=${$("capacityInput").value}`, "GET+CAPA");
   });
   $("socForm").addEventListener("submit", (event) => {
     event.preventDefault();

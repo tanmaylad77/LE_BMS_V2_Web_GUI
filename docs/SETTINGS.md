@@ -38,9 +38,13 @@ total is cell Ah × parallel. A verified controller advertising
 `pack_capacity_10000` accepts up to 10,000 Ah, including 314 Ah × 24 = 7,536 Ah.
 Earlier controllers accept up to 2,000 Ah. Existing 25–64-parallel records
 within that earlier capacity limit remain readable.
-The backend polls supported controllers for geometry every three seconds and
-shares each update with viewers and operators. A pending geometry read is
-allowed to finish before the next one starts.
+The capacity box shows the latest capacity reported by the BMS in Ah. Editing
+the geometry leaves this readback visible. The direction box likewise shows
+the reported **Normal** or **Reversed** setting beside the operator’s selection.
+The backend polls for supported geometry and direction readings every three
+seconds and shares them with viewers and operators. Each pending read finishes
+before another poll for the same setting starts. Known expired readings show
+**Stale** in amber. A pending or unverified write cannot produce a green match.
 **Read from BMS** fetches the current geometry and preserves edits. Controllers
 with the older capacity-only interface retain **Read capacity**.
 

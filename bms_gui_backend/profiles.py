@@ -46,6 +46,7 @@ class FirmwareProfile:
             *self.operation_reads,
             *(("PRMS",) if self.protection_profile else ()),
             *(("PCFG",) if self.pack_config_supported else ()),
+            *(("SDIR",) if self.direction_supported else ()),
         )
 
     @property
