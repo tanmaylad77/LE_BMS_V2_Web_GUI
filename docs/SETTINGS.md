@@ -1,6 +1,6 @@
 # Controller settings
 
-Open **Settings** on a verified controller to view its protection limits. The fields use volts per cell (three decimal places), amperes and whole degrees Celsius. The **Cell configuration** panel groups geometry and capacity. **State of charge** groups SoC and shunt direction. **MASTER ENABLE** shows the current operating status and one operator action. A fresh DISABLED status offers **Enable Operation** when the controller is ready. An ENABLED or unavailable status offers **Disable Operation** on a supported, verified connection. Available controls follow controller capabilities. Settings shows a brief command result. **Debug → Actions** contains recent command outcomes and the write recovery controls.
+Open **Settings** on a verified controller to view its protection limits. The fields use volts per cell (three decimal places), amperes and whole degrees Celsius. The **Pack Capacity Setting** panel groups geometry and capacity. **State of charge** groups SoC and shunt direction. **MASTER ENABLE** shows the current operating status and one operator action. A fresh DISABLED status offers **Enable Operation** when the controller is ready. An ENABLED or unavailable status offers **Disable Operation** on a supported, verified connection. Available controls follow controller capabilities. Settings shows a brief command result. **Debug → Actions** contains recent command outcomes and the write recovery controls.
 
 | Setting | V1 | V2 |
 | --- | --- | --- |
@@ -32,13 +32,13 @@ The red hard cutoffs stay fixed. **Discard edits** restores the BMS readings.
 
 Invalid or incomplete proposals clear the curves. Editing the preview sends no command. A source comparison against Central’s compiled voltage policy covered 23,436 direction/voltage comparisons across 18 parameter sets, including adjacent thresholds and zero taper current.
 
-Under **Cell configuration**, each geometry input has its own BMS readback.
+Under **Pack Capacity Setting**, each geometry input has its own BMS readback.
 New geometry accepts 16 series, 1–24 parallel and 1–2,000 Ah per cell. The
 total is cell Ah × parallel. A verified controller advertising
 `pack_capacity_10000` accepts up to 10,000 Ah, including 314 Ah × 24 = 7,536 Ah.
 Earlier controllers accept up to 2,000 Ah. Existing 25–64-parallel records
 within that earlier capacity limit remain readable.
-The **Currently:** box in Cell configuration shows the latest capacity reported by the BMS in Ah. Editing
+The **Currently:** box in **Pack Capacity Setting** shows the latest capacity reported by the BMS in Ah. Editing
 the geometry leaves this readback visible. The **Currently:** box beneath Shunt direction shows
 the reported **Normal** or **Reversed** setting beside the operator’s selection.
 The backend polls for supported geometry and direction readings every three
