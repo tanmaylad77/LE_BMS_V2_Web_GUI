@@ -8,7 +8,7 @@ Documentation: [index](docs/INDEX.md), [access and command handling](docs/ACCESS
 
 The Pack badge shows **Charging**, **Discharging** or **Idle** when the controller’s status agrees with fresh pack current. It shows **Unavailable** on loss of verification, a current fault, a stale reading or a disagreement between reports.
 
-The Pack badge uses a static colour and text label. After login the dashboard fades from transparent to fully visible over 1.5 seconds. Switching tabs slides the incoming page 5 px over 160 ms. With reduced motion enabled, both views appear immediately.
+The Pack badge uses a static colour and text label. After login the dashboard fades from transparent to fully visible over 1.5 seconds using opacity alone, including when reduced motion is enabled. Switching tabs slides the incoming page 5 px over 160 ms when motion is allowed. With reduced motion enabled, tab switches are immediate.
 
 The Dashboard cell voltage chart spans 2.9–3.7 V in 0.1 V steps. An arrow at either edge marks an out-of-range reading, and the caption gives its cell number and measured voltage.
 
