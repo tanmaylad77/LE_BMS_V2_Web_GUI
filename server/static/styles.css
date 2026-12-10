@@ -411,11 +411,28 @@ body.light .pack-status[data-state="discharging"] { background: #205a9e; color: 
   line-height: 1;
   letter-spacing: -.045em;
 }
-.soc-meter::after {
+.soc-track {
+  height: 16px;
+  background: var(--panel-soft);
+}
+.soc-fill {
+  position: relative;
+  overflow: hidden;
+  width: var(--soc-fill, 0%);
+  height: 100%;
+  background: var(--good);
+}
+.soc-meter[data-trusted]:is([data-flow="charging"], [data-flow="discharging"]) .soc-fill::after {
   content: "";
-  display: block;
-  height: 8px;
-  background: linear-gradient(to right, var(--good) var(--soc-fill, 0%), var(--panel-soft) 0);
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 24%, rgb(255 255 255 / 36%) 50%, transparent 76%);
+  animation: soc-flow 2s linear infinite;
+}
+.soc-meter[data-trusted][data-flow="discharging"] .soc-fill::after { animation-direction: reverse; }
+@keyframes soc-flow {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }
 
 .metric-grid {

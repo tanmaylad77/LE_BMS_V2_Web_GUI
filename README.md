@@ -8,7 +8,7 @@ Documentation: [index](docs/INDEX.md), [access and command handling](docs/ACCESS
 
 The Pack badge shows **Charging**, **Discharging** or **Idle** when the controller’s status agrees with fresh pack current. It shows **Unavailable** on loss of verification, a current fault, a stale reading or a disagreement between reports.
 
-The Pack badge uses a static colour and text label. After login the dashboard fades from transparent to fully visible over one second using opacity alone. A later tab enters from the right and an earlier tab enters from the left, travelling 16 px over 160 ms. Selecting the current tab leaves the page in place. Both transitions run in Remote Desktop sessions, including when Windows requests reduced motion.
+The Pack badge uses a static colour and text label. The 16 px SoC bar shows the reported fill percentage. A highlight travels across the filled area to the right while charging and to the left while discharging. It runs in Remote Desktop when both the direction and SoC are fresh and trusted, and stops at idle or when either reading loses validity. After login the dashboard fades from transparent to fully visible over one second using opacity alone. A later tab enters from the right and an earlier tab enters from the left, travelling 16 px over 160 ms. Selecting the current tab leaves the page in place. Both transitions run in Remote Desktop sessions, including when Windows requests reduced motion.
 
 The Dashboard cell voltage chart spans 2.9–3.7 V in 0.1 V steps. An arrow at either edge marks an out-of-range reading, and the caption gives its cell number and measured voltage.
 

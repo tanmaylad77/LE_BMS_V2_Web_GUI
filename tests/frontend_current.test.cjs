@@ -1981,3 +1981,29 @@ test('an SoC anchor keeps its broker outcome separate from the next live measure
     assert.equal('data-match' in box.attributes,outcome!=='uncertain');
   }
 });
+
+test('Dashboard SoC pulse follows verified pack direction and trust while fill follows only SoC', () => {
+  const view=dashboard(), data=socSnapshot(), at=Date.parse(data.updated_at.PSOC), advance=clock(view,at);
+  view.context.matchMedia=()=>({matches:true});
+  const stamp=data.updated_at.PSOC;
+  data.telemetry.ICLK=false;
+  for (const key of ['STAT','IPCK','ICLK','ISHN','CFRESH']) data.updated_at[key]=stamp;
+  for (const [direction,current] of [['Charging',0.3],['Discharging',-0.3],['Idle',0]]) {
+    Object.assign(data.telemetry,{STAT:direction,IPCK:current});
+    data.derived.shunts[1].raw_amps=current;
+    view.run(data);
+    const bar=view.elements.get('socRing');
+    assert.equal(bar.dataset.flow,direction.toLowerCase()); assert.ok('data-trusted' in bar.attributes);
+    assert.equal(bar.style['--soc-fill'],'80.1%');
+  }
+  data.derived.shunts[1].raw_amps=data.telemetry.IPCK=0.3; data.telemetry.STAT='Charging';
+  data.derived.integration.soc.trusted=false; view.run(data);
+  const bar=view.elements.get('socRing');
+  assert.equal(bar.dataset.flow,'charging'); assert.ok(!('data-trusted' in bar.attributes));
+  data.derived.integration.soc.trusted=true;
+  advance(3100); view.run(data,'refreshAgeChips()'); assert.equal(bar.dataset.flow,'unavailable');
+  assert.equal(bar.style['--soc-fill'],'80.1%');
+  advance(3000); view.run(data,'refreshAgeChips()'); assert.ok(!('data-trusted' in bar.attributes));
+  data.connection.connected=false; view.run(data);
+  assert.equal(bar.dataset.flow,'unavailable'); assert.ok(!('data-trusted' in bar.attributes));
+});

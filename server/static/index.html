@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=35" />
+    <link rel="stylesheet" href="/static/styles.css?v=36" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -60,6 +60,7 @@
                 <span>State of charge</span>
                 <strong id="PSOC_RING">--</strong>
               </div>
+              <div class="soc-track" aria-hidden="true"><div class="soc-fill"></div></div>
             </div>
             <div class="metric-grid primary">
               <div><span>Voltage</span><strong id="VPCK">--</strong></div>
@@ -406,6 +407,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=43"></script>
+    <script src="/static/app.js?v=44"></script>
   </body>
 </html>

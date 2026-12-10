@@ -379,6 +379,9 @@ function clearAccount(message = "") {
   state.snapshotClock = null;
   $("STAT").textContent = "Unavailable";
   $("STAT").dataset.state = "unavailable";
+  $("socRing").dataset.flow = "unavailable";
+  $("socRing").removeAttribute("data-trusted");
+  $("socRing").removeAttribute("style");
   $("cellVoltageOverflow").textContent = "";
   $("cellVoltageOverflow").hidden = true;
   $("voltageChart").setAttribute("aria-label", "Cell voltages");
@@ -1596,6 +1599,7 @@ function renderCurrent(snapshot) {
   // STAT and IPCK arrive on separate lines. Only show a direction when both agree.
   const expected = telemetry.IPCK > 0 ? "Charging" : telemetry.IPCK < 0 ? "Discharging" : "Idle";
   const status = packLive && recent("STAT") && telemetry.STAT === expected ? expected : "Unavailable";
+  $("socRing").dataset.flow = status.toLowerCase();
   const badge = $("STAT");
   if (badge.textContent !== status) {
     badge.textContent = status;
@@ -2257,7 +2261,9 @@ function renderSocReadback(snapshot, healthy) {
   const waiting = state.socConfirmedAt !== null && !(read.at > state.socConfirmedAt);
   const check = state.packChecks.PSOC || state.packChecks.PCFG || state.packChecks.CAPA || state.packChecks.SDIR;
   const qualification = waiting ? "Awaiting readback" : !trusted ? "Untrusted" : "";
-  renderCurrentBox("socValue", percent, read, false, check, healthy && trusted && !waiting, qualification);
+  const qualified = healthy && trusted && !waiting;
+  $("socRing").toggleAttribute("data-trusted", percent !== null && read.current && qualified && !check);
+  renderCurrentBox("socValue", percent, read, false, check, qualified, qualification);
 }
 
 function renderCurrentBox(id, value, read, dirty, check, healthy, qualification = "") {
