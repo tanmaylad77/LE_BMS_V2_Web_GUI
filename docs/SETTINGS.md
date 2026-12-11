@@ -88,6 +88,23 @@ The broker rejected invalid current and voltage values, noncanonical payloads, a
 
 Across 55 samples in 60 seconds, the reported charge and discharge limits held at 200 A and 250 A. All 16 cell readings and the selected shunt stayed fresh. Pack telemetry showed 53.33 V and +0.35 A, the CAN error count stayed at zero, and the authenticated WebSocket agreed with the API. Browser visual inspection, physical V2 thermal tests, voltage trips, load changes and a whole-pack power cycle remain unverified in this run.
 
+## Hard-cutoff release validation, 11 December 2026
+
+GUI `b0db447` and Central `8f95e59` were deployed together. Validation passed
+339 host tests, 126 frontend tests, eleven native Windows browser checks and
+fourteen live integration checks. Native browser inspection covered admin
+read-only cutoffs, superuser editing, invalid values, boundary-value Review,
+unchanged device readbacks and desktop/mobile layout. Live HTTP requests
+confirmed that admin cannot submit HPRM and that out-of-range superuser values
+are rejected before serial transmission.
+
+The changed 1356 Ah pack at trusted 0% SoC now offers Enable when the controller
+reports ready. Operation was left manually disabled. Existing protection and
+geometry settings were retained. Browser proposals were discarded without
+writing live cutoffs; changed-cutoff writes and persistence were tested against
+production firmware methods on the host. Deployment evidence and captures are
+retained privately on the coordinating Mac.
+
 ## Roll back graph editing
 
 To remove the draggable and keyboard controls from the release, revert commit
