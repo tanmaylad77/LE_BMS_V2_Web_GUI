@@ -21,6 +21,7 @@ class FirmwareProfile:
     experimental: bool = False
     legacy_counting: bool = False
     protection_profile: str | None = None
+    hard_cutoffs_supported: bool = False
     operation_supported: bool = False
     operate_readiness: bool = False
     operate_hold_reason: bool = False
@@ -65,6 +66,8 @@ class FirmwareProfile:
             return False
         if key in self.legacy_parameter_reads:
             return command == "GET+" + key
+        if key == "HPRM":
+            return bool(self.hard_cutoffs_supported and self.protection_profile and command.startswith("SET+HPRM=" + self.protection_profile + ":"))
         if key == "PRMS":
             return bool(self.protection_profile and (command == "GET+PRMS" or command.startswith("SET+PRMS=" + self.protection_profile + ":")))
         if key == "OPER":
@@ -185,12 +188,12 @@ def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
     def schema(version):
         return version if "txn_prms" in caps and schemas == {"prms_" + version} else None
     if model == CENTRAL_V2_PROFILE.name:
-        return replace(CENTRAL_V2_PROFILE, protection_profile=schema("v2"),
+        return replace(CENTRAL_V2_PROFILE, protection_profile=schema("v2"), hard_cutoffs_supported="txn_hprm" in caps,
                        operate_hold_reason={"txn_oper", "operate_hold_reason"}.issubset(caps), operate_readiness={"txn_oper","operate_readiness"}.issubset(caps), operation_supported=bool(schema("v2") and "txn_oper" in caps), source_status_supported="source_status" in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
     if model == CENTRAL_V1_PROFILE.name and {"source_status", "voltage_bmic", "current_legacy", "temperature_external"}.issubset(caps):
         return replace(
             CENTRAL_V1_PROFILE,
-            protection_profile=schema("v1"),
+            protection_profile=schema("v1"), hard_cutoffs_supported="txn_hprm" in caps,
             operation_supported="txn_oper" in caps,
             operate_readiness={"txn_oper","operate_readiness"}.issubset(caps),
             operate_hold_reason={"txn_oper", "operate_hold_reason"}.issubset(caps),

@@ -14,7 +14,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
-ROLES = {"viewer": 0, "operator": 1, "admin": 2}
+ROLES = {"viewer": 0, "operator": 1, "admin": 2, "superuser": 3}
 COOKIE = "le_bms_session"
 ITERATIONS = 600_000
 
@@ -87,21 +87,23 @@ class Settings:
         return local and tls and headers.get("host", "").lower() == urlsplit(self.origin).netloc.lower()
 
 
-def password_hash(password: str) -> str:
-    if not 12 <= len(password) <= 128:
-        raise ValueError("Use a password of 12–128 characters.")
+def password_hash(password: str, *, allow_short_local=False) -> str:
+    minimum = 8 if allow_short_local else 12
+    if not minimum <= len(password) <= 128:
+        raise ValueError(f"Use a password of {minimum}–128 characters.")
+    kind = "local_pbkdf2_sha256" if len(password) < 12 else "pbkdf2_sha256"
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, ITERATIONS)
-    return f"pbkdf2_sha256${ITERATIONS}${salt.hex()}${digest.hex()}"
+    return f"{kind}${ITERATIONS}${salt.hex()}${digest.hex()}"
 
 
-def password_matches(password: str, encoded: str) -> bool:
+def password_matches(password: str, encoded: str, *, local=False) -> bool:
     try:
         kind, iterations, salt, expected = encoded.split("$")
-        if kind != "pbkdf2_sha256" or int(iterations) != ITERATIONS:
+        if kind not in {"pbkdf2_sha256", "local_pbkdf2_sha256"} or int(iterations) != ITERATIONS:
             return False
         digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), ITERATIONS)
-        return hmac.compare_digest(digest.hex(), expected)
+        return hmac.compare_digest(digest.hex(), expected) and (local or kind == "pbkdf2_sha256")
     except (ValueError, TypeError):
         return False
 
@@ -161,12 +163,14 @@ class AuthStore:
             row = db.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
             return row[0] if row else None
 
-    def manage_user(self, name, *, role=None, password=None, enabled=None, recover=False):
+    def manage_user(self, name, *, role=None, password=None, enabled=None, recover=False, allow_short_local=False):
         if not name or len(name) > 64 or not all(c.isascii() and (c.isalnum() or c in "-_.") for c in name):
             raise ValueError("Username must contain 1–64 ASCII letters, digits, dash, dot or underscore.")
         if role is not None and role not in ROLES:
             raise ValueError("Unknown role.")
-        encoded = password_hash(password) if password is not None else None
+        if allow_short_local and self.settings.mode != "local":
+            raise ValueError("Short passwords require loopback mode.")
+        encoded = password_hash(password, allow_short_local=allow_short_local) if password is not None else None
         with self.db() as db:
             old = db.execute("SELECT * FROM users WHERE name=?", (name,)).fetchone()
             if not old and (encoded is None or role is None):
@@ -222,10 +226,10 @@ class AuthStore:
             return None
         hashed, now = hashlib.sha256(token.encode()).hexdigest(), time.time()
         with self.db() as db:
-            row = db.execute("SELECT s.*,u.role,u.enabled FROM sessions s LEFT JOIN users u ON s.name=u.name WHERE token=?", (hashed,)).fetchone()
+            row = db.execute("SELECT s.*,u.role,u.enabled,substr(u.password,1,6)='local_' AS local_only FROM sessions s LEFT JOIN users u ON s.name=u.name WHERE token=?", (hashed,)).fetchone()
             if not row:
                 return None
-            if now-row["created"] > self.settings.absolute_seconds or now-row["seen"] > self.settings.idle_seconds or (row["name"] and not row["enabled"]):
+            if (row["local_only"] and self.settings.mode != "local") or now-row["created"] > self.settings.absolute_seconds or now-row["seen"] > self.settings.idle_seconds or (row["name"] and not row["enabled"]):
                 db.execute("DELETE FROM sessions WHERE token=?", (hashed,))
                 return None
             if touch:
@@ -247,7 +251,7 @@ class AuthStore:
             db.execute("INSERT INTO attempts VALUES(?,?,?)", (now, peer, name))
             user = db.execute("SELECT * FROM users WHERE name=?", (name,)).fetchone()
         dummy = f"pbkdf2_sha256${ITERATIONS}${'00'*16}${'00'*32}"
-        valid = password_matches(password, user["password"] if user else dummy)
+        valid = password_matches(password, user["password"] if user else dummy, local=self.settings.mode == "local")
         if not valid or not user or not user["enabled"]:
             self.audit(name, "login-denied")
             return "denied"

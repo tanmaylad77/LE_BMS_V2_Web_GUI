@@ -2,7 +2,7 @@
 
 Local dashboard for explicitly verified Central V1/V2 profiles at 115200 baud. V2 uses B-node voltage/temperature and cumulative-current nodes. Experimental V1 uses onboard BMIC voltage, legacy raw-shunt host integration and external temperature monitoring. Unknown models remain unverified. V1 is not pack-qualified merely because the dashboard can display it.
 
-The **Settings** page shows controller protection limits, pack geometry, current direction and state of charge. On supported firmware, operators can review and save the complete protection configuration. [Settings guide](docs/SETTINGS.md)
+The **Settings** page shows controller protection limits, pack geometry, current direction and state of charge. On supported firmware, operators can review and save taper thresholds and current limits. A local-owner provisioned superuser can also change both hard cell-voltage cutoffs on firmware advertising `txn_hprm`. [Settings guide](docs/SETTINGS.md)
 
 Documentation: [index](docs/INDEX.md), [access and command handling](docs/ACCESS_AND_COMMANDS.md). Detailed commissioning evidence is retained locally, outside public Git history.
 
@@ -66,7 +66,7 @@ http://127.0.0.1:8000
 
 Log in with the locally created account. Passwords are prompted by the CLI;
 private accounts/sessions/audit live outside this checkout in
-`~/.local/state/le-bms-web` on POSIX or `%LOCALAPPDATA%\le-bms-web` on Windows. Viewer access is read-only. Operators and Admins may
+`~/.local/state/le-bms-web` on POSIX or `%LOCALAPPDATA%\le-bms-web` on Windows. Viewer access is read-only. Operators, admins and superusers may
 change the serial connection and issue allowlisted commands. See
 [account recovery and TLS LAN deployment](docs/ACCESS_AND_COMMANDS.md).
 
@@ -101,7 +101,8 @@ GET+SOUR
 GET+SDIR
 GET+PCFG
 GET+PRMS
-SET+PRMS=<profile>:<expected revision>:<all editable settings in schema order>
+SET+PRMS=<profile>:<expected revision>:<ordinary settings in schema order>
+SET+HPRM=<profile>:<expected revision>:<hard cutoffs and ordinary settings in schema order>
 SET+SDIR=<0 normal or 1 reversed>
 SET+PCFG=<cellAh>:16:<parallel>
 SET+RTCT=<UTC Unix seconds>

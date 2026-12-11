@@ -20,19 +20,20 @@ class SerialCommand:
     text: str
 
     def wire_text(self) -> bytes:
-        if self.text.startswith(("SET+OPER=", "SET+PRMS=")):
+        if self.text.startswith(("SET+OPER=", "SET+PRMS=", "SET+HPRM=")):
             raise CommandError("This write requires a correlated transaction.")
         return f"{self.text}\r\n".encode("utf-8")
 
 
 def normalize_command(text: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> SerialCommand:
-    if text.strip().upper().startswith("SET+PRMS="):
+    key = text.strip().upper().partition('=')[0]
+    if key in {"SET+PRMS", "SET+HPRM"}:
         payload = text.partition('=')[2]
         try:
-            parse_payload(payload)
+            parse_payload(payload, hard=key == "SET+HPRM")
         except ValueError as exc:
             raise CommandError(str(exc)) from exc
-        return SerialCommand("SET+PRMS=" + payload)
+        return SerialCommand(key + "=" + payload)
     command = text.strip().upper()
     if not command:
         raise CommandError("Command is empty.")

@@ -12,7 +12,11 @@ def main():
     parser.add_argument("action", choices=["create-admin", "create-user", "passwd", "role", "enable", "disable", "list", "bench-usb", "create-reader", "revoke-reader", "list-readers"])
     parser.add_argument("name", nargs="?")
     parser.add_argument("--role", choices=ROLES)
+    parser.add_argument("--allow-short-local-password", action="store_true",
+                        help="Permit an 8–11 character password for this loopback-only account.")
     args = parser.parse_args()
+    if args.allow_short_local_password and args.action not in {"create-user", "create-admin", "passwd"}:
+        parser.error("The local password exception applies only when setting a password.")
     store = AuthStore(Settings.from_env())
     store.initialize()
     if args.action == "list-readers":
@@ -53,10 +57,10 @@ def main():
             parser.error("Account exists; use passwd or role.")
         if args.action == "passwd" and not any(user["name"] == args.name for user in store.users()):
             parser.error("Unknown account.")
-        password = getpass.getpass("New password (12–128 characters): ")
+        password = getpass.getpass(f"New password ({8 if args.allow_short_local_password else 12}–128 characters): ")
         if password != getpass.getpass("Repeat password: "):
             parser.error("Passwords differ.")
-        store.manage_user(args.name, password=password, role="admin" if args.action == "create-admin" else args.role or ("viewer" if args.action == "create-user" else None), recover=args.action == "passwd")
+        store.manage_user(args.name, password=password, role="admin" if args.action == "create-admin" else args.role or ("viewer" if args.action == "create-user" else None), recover=args.action == "passwd", allow_short_local=args.allow_short_local_password)
     elif args.action == "role":
         if not args.role:
             parser.error("--role is required.")

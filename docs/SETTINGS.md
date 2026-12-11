@@ -1,19 +1,18 @@
 # Controller settings
 
-Open **Settings** on a verified controller to view its protection limits. The fields use volts per cell (three decimal places), amperes and whole degrees Celsius. The **Pack Capacity Setting** panel groups geometry and capacity. **State of charge** groups SoC and shunt direction. **MASTER ENABLE** shows the current operating status and one operator action. A fresh DISABLED status offers **Enable Operation** when the controller is ready. An ENABLED or unavailable status offers **Disable Operation** on a supported, verified connection. On a V1 controller with automatic CAN recovery, **RECOVERING** means both limits are held at zero while the controller checks the link. **Disable Operation** cancels recovery and leaves operation off until an operator enables it. Pending recovery closes the review dialog and keeps unsent edits. Readbacks remain available. Settings shows a brief command result. **Debug → Actions** contains recent command outcomes and the write recovery controls.
+Open **Settings** on a verified controller to view its protection limits. The fields use volts per cell (three decimal places), amperes and whole degrees Celsius. The **Pack Capacity Setting** panel groups geometry and capacity. **State of charge** groups SoC and shunt direction. **MASTER ENABLE** shows the current operating status and one operator action. A fresh DISABLED status offers **Enable Operation** when the controller is ready. If Enable is blocked, Settings shows the current reported cause, including a pack configuration mismatch. A trusted 0% SoC is a valid reading. An ENABLED or unavailable status offers **Disable Operation** on a supported, verified connection. On a V1 controller with automatic CAN recovery, **RECOVERING** means both limits are held at zero while the controller checks the link. **Disable Operation** cancels recovery and leaves operation off until an operator enables it. Pending recovery closes the review dialog and keeps unsent edits. Readbacks remain available. Settings shows a brief command result. **Debug → Actions** contains recent command outcomes and the write recovery controls.
 
 | Setting | V1 | V2 |
 | --- | --- | --- |
 | Low and high cell voltage taper/recovery thresholds | Editable | Editable |
 | Normal and taper current, separately for charge and discharge | Editable | Editable |
 | Low and high temperature recovery, separately for charge and discharge | External monitoring | Editable |
-| Critical voltage, current and applicable temperature cutoffs | Fixed by firmware | Fixed by firmware |
+| Hard cell-voltage cutoffs | Superuser with `txn_hprm` | Superuser with `txn_hprm` |
+| Critical current and applicable temperature cutoffs | Fixed by firmware | Fixed by firmware |
 
 The Cell voltage panel pairs each hard cutoff on the left with its taper threshold
 on the right. The low pair appears first, followed by the high pair. On narrow
-screens the fields stack in that order, each with its BMS readback. Both hard cutoffs
-are read-only for all roles. Their readbacks turn amber and show **Stale** when
-they expire. The graph uses the same reported cutoff values.
+screens the fields stack in that order, each with its BMS readback. With the superuser role and the negotiated capability, enter hard cutoffs from 2.500 through 3.650 V in 0.001 V steps. Both taper thresholds must lie strictly between the cutoffs and increase from low to high. The 16S window must contain at least one pack voltage representable in 0.1 V steps. Other roles see read-only cutoffs. Each **Currently** box shows the applied value and turns amber when stale.
 
 These fields correspond to the original desktop parameter editor. The GUI reads the controller before populating values. Older verified firmware supports individual parameter reads through **Read from BMS**, with editing unavailable. Editable protection settings require `txn_prms` and the matching `prms_v1` or `prms_v2` schema. Viewers can inspect the shared cached readings. [Original desktop parameters](https://github.com/tanmaylad77/CentralUnit_ConfigTool/blob/eeeb45b33e004f523fffb8f5bb2a61fcbe6f0be9/bms_stateclass.py)
 
@@ -21,13 +20,13 @@ Keep interface copy concise and operator-facing. Label controls and report outco
 
 ## Voltage-only preview
 
-The plot beside **Protection limits** updates as you edit. Its vertical axis stays at 0–300 A as limits change. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. The voltage axis spans 2.9–3.7 V with 0.1 V ticks. Red vertical lines mark the firmware’s reported low and high hard cutoffs within that range. The legend lists both voltages. A dashed curve and diagonal hatching identify discharge. A solid curve and dotted taper region identify charge. The normal band has a plain fill. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
+The plot beside **Protection limits** updates as you edit. Its vertical axis stays at 0–300 A as limits change. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. The voltage axis normally spans 2.9–3.7 V. It extends down to include a lower applied or proposed cutoff. Red vertical lines mark the firmware’s reported low and high hard cutoffs within that range. A proposed hard cutoff adds a dashed marker. The legend shows applied and draft values separately. A dashed curve and diagonal hatching identify discharge. A solid curve and dotted taper region identify charge. The normal band has a plain fill. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
 
 On a verified, editable controller, drag a normal-current dot vertically to change
 amperes. A taper dot adjusts its recovery voltage horizontally and its taper current
 vertically. Both the graph and input fields show the same draft. Tab to a dot and
 use the arrow keys for steps of 1 A or 1 mV, or hold Shift for steps of ten.
-The red hard cutoffs stay fixed. **Discard edits** restores the BMS readings.
+Hard cutoffs can be edited only through the numeric fields. **Discard edits** restores the BMS readings.
 **Review changes** and **Set on device** remain separate operator actions.
 
 Invalid or incomplete proposals clear the curves. Editing the preview sends no command. A source comparison against Central’s compiled voltage policy covered 23,436 direction/voltage comparisons across 18 parameter sets, including adjacent thresholds and zero taper current.
@@ -37,7 +36,7 @@ New geometry accepts 16 series, 1–24 parallel and 1–2,000 Ah per cell. The
 total is cell Ah × parallel. A verified controller advertising
 `pack_capacity_10000` accepts up to 10,000 Ah, including 314 Ah × 24 = 7,536 Ah.
 Earlier controllers accept up to 2,000 Ah. Existing 25–64-parallel records
-within that earlier capacity limit remain readable.
+within that earlier capacity limit remain readable. Current V1 operating firmware accepts verified, coherent 16S geometry, including 226 Ah × 6P = 1,356 Ah. Older operating builds can report a geometry blocker after a capacity change.
 The **Currently:** box in **Pack Capacity Setting** shows the latest capacity reported by the BMS in Ah. Editing
 the geometry leaves this readback visible. The **Currently:** box beneath Shunt direction shows
 the reported **Normal** or **Reversed** setting beside the operator’s selection.
@@ -61,7 +60,7 @@ already differ from the anchor as the pack charges or discharges.
 3. Select **Review changes** to read the device again and compare each current value with its proposed replacement. Review opens a modal dialog and sends only reads. It works while operation is enabled. Close or press Escape to return to the draft. Opening Review again reads the controller again. Editing a field or receiving a different settings revision requires another review.
 4. To apply the reviewed values, use **Disable Operation** on controllers that support it. Wait for fresh inhibited permission and both zero current limits observed after the controller acknowledges Disable. Select **Set on device** in the review dialog. The dialog shows the pending status until the broker returns a result. Enabling operation afterward is a separate operator action.
 
-The broker binds Set to the reviewed controller connection and expected settings revision. It checks operator access and safety conditions before handing off the write. Confirmation requires the correlated acknowledgement with verified RAM and NVS scopes, then a separate full matching settings readback at the new revision. A storage fault can be repaired by reviewing and setting the displayed valid values. A failed or uncertain write leaves the draft visible. An uncertain write also pauses further writes for recovery in Debug.
+The broker binds Set to the reviewed controller connection and expected settings revision. It checks operator access and safety conditions before handing off the write. Confirmation requires the correlated acknowledgement with verified RAM and NVS scopes, then a separate full matching settings readback at the new revision. On firmware with `txn_hprm`, repairing a protection storage fault requires a superuser to review and set the complete configuration, including both cutoffs. Ordinary saves preserve both device cutoffs. A failed or uncertain write leaves the draft visible. An uncertain write also pauses further writes for recovery in Debug.
 
 **Last action** uses the broker submission time in the browser’s local time zone. A confirmed Set identifies its verified revision. If a later read fails or another operator changes the settings, the device readback and status show that separately. Changing controller, reconnecting or logging out clears the draft and feedback. The shared header uses **Battery Management System** for both controller families. Debug shows the verified model and firmware.
 

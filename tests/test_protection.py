@@ -49,7 +49,7 @@ def test_settings_negotiation_requires_unambiguous_profile_and_txn():
 
 @pytest.mark.parametrize('value', [PAYLOAD.replace(':0:', ':00:'), PAYLOAD.replace('v1','V1'), PAYLOAD + ' ',
                                   PAYLOAD.replace(':199:', ':201:'), PAYLOAD.replace(':249:', ':251:'),
-                                  PAYLOAD.replace('3150','3000'), PAYLOAD.replace('3400','3550'),
+                                  PAYLOAD.replace('3150','2500'), PAYLOAD.replace('3400','3650'),
                                   PAYLOAD.replace('3150','3401'),
                                   PAYLOAD.replace(':0:', ':4294967296:'), PAYLOAD.replace(':150:', ':199:'),
                                   PAYLOAD2.replace(':-15:', ':-20:'), PAYLOAD2.replace(':50:', ':55:'),

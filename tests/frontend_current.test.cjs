@@ -1128,7 +1128,7 @@ test('applicable fields and native required constraints follow the verified prof
   const html = fs.readFileSync(path.join(__dirname, '../server/static/index.html'), 'utf8');
   assert.match(html, /id="controllerTitle">Battery Management System</);
   const required = [...html.matchAll(/<input type="number" id="limit([A-Z]{4})"[^>]+required/g)].map(match => match[1]);
-  assert.equal(required.length,10);
+  assert.equal(required.length,12);
   view.context.document.querySelectorAll = selector => selector === '.temperature-settings' ? [thermal] : [];
   for (const schema of ['v1','v2','v1']) {
     const model = settingsSnapshot(schema);
@@ -2235,7 +2235,7 @@ test('cell extrema and chart stop showing expired measurements without another s
   view.run(data); assert.equal(text('VCLV'), 'Unavailable');
 });
 
-test('Master Enable shows only a freshly reported historical reason from the verified controller', () => {
+test('Master Enable uses fresh readiness ahead of the historical hold', () => {
   const view=dashboard(), data=v1Snapshot(), now=Date.parse(data.updated_at.SOUR), advance=clock(view,now);
   data.profile.features.operation=true;
   data.command_control.capabilities.push('txn_oper','operate_readiness','operate_hold_reason');
@@ -2246,15 +2246,18 @@ test('Master Enable shows only a freshly reported historical reason from the ver
   assert.equal(hold().textContent,'CAN2 arbitration'); assert.equal(hold().hidden,false);
   assert.equal(banner(),'Master enable is off · CAN2 arbitration');
   data.telemetry.SOUR.oreason='current'; data.telemetry.SOUR.oready=false; view.run(data);
-  assert.equal(hold().textContent,'CAN2 arbitration');
+  assert.equal(hold().textContent,'Enable blocked · Current data');
   data.command_control.capabilities.pop(); view.run(data);
-  assert.ok(hold().hidden); assert.equal(banner(), 'Master enable is off');
+  assert.equal(hold().textContent,'Enable blocked · Current data'); assert.equal(banner(), 'Master enable is off');
   data.command_control.capabilities.push('operate_hold_reason');
   data.derived.operation.permission=1; data.telemetry.SOUR.commissioned=true;
   data.telemetry.SOUR.ohold='none'; view.run(data);
   assert.ok(hold().hidden); assert.equal(banner(),'');
   data.derived.operation.permission=0; data.telemetry.SOUR.commissioned=false;
-  data.telemetry.SOUR.ohold='manual'; view.run(data); assert.equal(hold().textContent,'Manual disable');
+  data.telemetry.SOUR.ohold='manual'; data.telemetry.SOUR.oreason='geometry'; data.telemetry.PSOC=0; view.run(data);
+  assert.equal(hold().textContent,'Enable blocked · Pack configuration');
+  data.telemetry.SOUR.oreason='ready'; data.telemetry.SOUR.oready=true; view.run(data);
+  assert.equal(hold().textContent,'Manual disable');
   advance(6001); view.run(data,'refreshAgeChips()');
   assert.ok(hold().hidden); assert.equal(hold().textContent,'');
   assert.equal(banner(),'Controller status unavailable');
@@ -2361,4 +2364,64 @@ test('an operator can cancel recovery once while another settings request is out
   assert.equal(el('operationPermission').textContent,'DISABLED');
   assert.equal(el('operationToggle').disabled,true); // Existing write pause still blocks Enable.
   assert.equal(calls.some(body => body.command === 'SET+OPER=1'),false);
+});
+
+test('hard cutoff editing needs both the live capability and the superuser role', () => {
+  const view = dashboard(), data = settingsSnapshot();
+  for (const [role, cap] of [['admin',true],['operator',true],['viewer',true],['superuser',false],['superuser',true]]) {
+    data.command_control.capabilities = ['txn_prms', 'prms_v1', ...(cap ? ['txn_hprm'] : [])];
+    view.run(data,`state.auth={authenticated:true,username:"superuser",role:"${role}"}; render(snapshot)`);
+    assert.equal(view.elements.get('limitCLCV').readOnly, !(cap && role==='superuser'));
+    assert.equal(view.elements.get('limitCHCV').readOnly, !(cap && role==='superuser'));
+    assert.equal(view.elements.get('limitCNAM').disabled, role==='viewer');
+    assert.equal(view.elements.get('limitCLCV').value, '3.000');
+  }
+  view.run(data,'$("limitCLCV").value="2.500"; editProtectionFields(["clcv"])');
+  assert.equal(view.elements.get('limitChart').dataset.minMv,'2500');
+  assert.match(view.elements.get('cutoffValues').textContent,/Applied: Low 3.000 V.*Draft: Low 2.500 V/);
+  assert.match(view.elements.get('deviceCLCV').textContent,/Unsent.*Currently: 3.000 V/);
+  data.command_control.capabilities = ['txn_prms','prms_v1'];
+  view.run(data);
+  assert.equal(view.elements.get('limitCLCV').readOnly,true);
+  assert.equal(view.elements.get('limitCLCV').value,'3.000');
+  assert.equal(view.elements.get('reviewProtection').disabled,true);
+});
+
+test('superuser reviews and verifies both hard cutoffs without changing ordinary payloads', async () => {
+  const view = dashboard(), data = settingsSnapshot(), commands = [];
+  const run = code => vm.runInContext(code,view.context);
+  data.command_control.capabilities.push('txn_hprm');
+  data.profile.features.operation = true;
+  data.derived.operation = {permission:0, valid_until:data.derived.protection_save_until};
+  view.context.request = async (route,opts) => {
+    if (route === '/api/state') return data;
+    const body = JSON.parse(opts.body);
+    commands.push(body);
+    if (body.command.startsWith('SET')) {
+      Object.assign(data.telemetry.PRMS,{rev:1,clcv:2500,chcv:3650});
+    }
+    return {operation:{status:'confirmed',command:body.command,created_at:Date.now()/1000,verified_settings:{...data.telemetry.PRMS}}};
+  };
+  view.run(data,'state.auth={authenticated:true,role:"superuser"}; api=request; render(snapshot)');
+  for (const [low,high] of [['2.499','3.650'],['2.500','3.651'],['3.150','3.650']]) {
+    view.run(data,`$("limitCLCV").value="${low}"; $("limitCHCV").value="${high}"; editProtectionFields(["clcv","chcv"])`);
+    assert.equal(view.elements.get('reviewProtection').disabled,true);
+  }
+  view.run(data,'$("limitCLCV").value="2.500"; $("limitCHCV").value="3.650"; editProtectionFields(["clcv","chcv"])');
+  await run('protectionAction("review")');
+  assert.deepEqual(commands.map(b=>b.command),['GET+PRMS']);
+  assert.match(view.elements.get('protectionChanges').children[0].textContent,/Low hard cutoff.*3.000 → 2.500 V/);
+  assert.equal(view.elements.get('saveProtection').disabled,false);
+  await run('protectionAction("save")');
+  assert.deepEqual(commands[1], {command:'SET+HPRM=v1:0:2500:3150:3400:3650:200:150:250:200',controller_context:'test-context'});
+  assert.equal(view.elements.get('deviceCLCV').textContent,'Currently: 2.500 V');
+  assert.equal(view.elements.get('deviceCHCV').textContent,'Currently: 3.650 V');
+  view.run(data,'$("limitSLCV").value="2.600"; editProtectionFields(["slcv"])');
+  assert.equal(run('protectionDraft(state.latest.telemetry.PRMS).command'),'SET+PRMS=');
+  data.telemetry.PRMS.fault=1;
+  view.run(data);
+  assert.equal(run('protectionDraft(state.latest.telemetry.PRMS).command'),'SET+HPRM=');
+  view.run(data,'state.auth.role="admin"; render(snapshot)');
+  assert.match(view.elements.get('protectionStatus').textContent,/Superuser review required/);
+  assert.equal(view.elements.get('reviewProtection').disabled,true);
 });

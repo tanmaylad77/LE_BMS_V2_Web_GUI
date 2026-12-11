@@ -2,7 +2,7 @@
 import re
 from .profiles import negotiated_profile
 
-WRITE_CAPS = {'RTCT': 'txn_rtct', 'CAPA': 'txn_capa', 'PSOC': 'txn_psoc', 'SDIR': 'txn_sdir', 'PCFG': 'txn_pcfg', 'OPER': 'txn_oper', 'PRMS': 'txn_prms'}
+WRITE_CAPS = {'RTCT': 'txn_rtct', 'CAPA': 'txn_capa', 'PSOC': 'txn_psoc', 'SDIR': 'txn_sdir', 'PCFG': 'txn_pcfg', 'OPER': 'txn_oper', 'PRMS': 'txn_prms', 'HPRM': 'txn_hprm'}
 
 
 def fields(line, prefix, names):
@@ -37,7 +37,7 @@ def parse_ack(line, transaction):
     if not data or data['boot'].lower() != transaction['boot'] or data['id'].lower() != transaction['id'] or data['key'] != transaction['key']:
         return None
     requested = transaction['value']
-    if data['key'] == 'PRMS':
+    if data['key'] in {'PRMS', 'HPRM'}:
         scopes = (data['status'], data['ram'], data['rtc'], data['nvs'])
         if scopes == ('applied', 'verified', 'na', 'verified'):
             rev = int(requested.split(':')[1]) + 1
@@ -46,7 +46,7 @@ def parse_ack(line, transaction):
             return None
         if scopes == ('uncertain', 'unchanged', 'na', 'unverified'):
             return data if data['reason'] in {'nvs_write_failed', 'nvs_readback_failed'} else None
-        rejections = {'invalid_value', 'revision_conflict', 'revision_exhausted', 'inhibit_required',
+        rejections = {'invalid_value', 'revision_conflict', 'revision_exhausted', 'inhibit_required', 'settings_fault',
                       'wrong_boot', 'id_conflict', 'zero_id', 'old_id', 'unsupported_key'}
         if scopes == ('rejected', 'unchanged', 'na', 'na') and data['reason'] in rejections:
             return data

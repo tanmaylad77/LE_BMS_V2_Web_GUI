@@ -8,8 +8,9 @@ LEGACY_TEMP_KEYS = tuple(k.upper() for k in (*TEMP_FIELDS, "dctl", "dcth", "cctl
 MAX_REV = 0xffffffff
 
 
-def editable(profile):
-    return BASE_FIELDS + (TEMP_FIELDS if profile == 'v2' else ())
+def editable(profile, *, hard=False):
+    fields = ('clcv', 'slcv', 'shcv', 'chcv', *BASE_FIELDS[2:]) if hard else BASE_FIELDS
+    return fields + (TEMP_FIELDS if profile == 'v2' else ())
 
 
 def integer(token):
@@ -22,8 +23,10 @@ def validate(data):
     profile = data['profile']
     if profile not in ('v1', 'v2') or not 0 <= data['rev'] <= MAX_REV:
         raise ValueError('Invalid settings profile or revision.')
-    if not 3000 < data['slcv'] < data['shcv'] < 3550:
-        raise ValueError('Cell thresholds must increase between 3.000 and 3.550 V.')
+    if not 2500 <= data.get('clcv', 2500) < data['slcv'] < data['shcv'] < data.get('chcv', 3650) <= 3650:
+        raise ValueError('Hard cutoffs must be within 2.500–3.650 V, with both taper thresholds strictly between them.')
+    if 'clcv' in data and (data['clcv'] * 16 + 99) // 100 > data['chcv'] * 16 // 100:
+        raise ValueError('Widen the cutoff range to include a representable pack voltage (0.1 V steps).')
     for normal, taper, ceiling in [('cnam', 'csam', 200), ('dnam', 'dsam', 250)]:
         if not 0 <= data[taper] < data[normal] <= (300 if profile == 'v2' else ceiling):
             raise ValueError('Taper current must be below the normal limit and within controller bounds.')
@@ -32,9 +35,9 @@ def validate(data):
     return data
 
 
-def parse_payload(value):
+def parse_payload(value, *, hard=False):
     profile, *items = value.split(':')
-    keys = ('rev', *editable(profile))
+    keys = ('rev', *editable(profile, hard=hard))
     if len(keys) != len(items):
         raise ValueError('Incomplete protection settings.')
     return validate({'profile': profile, **dict(zip(keys, map(integer, items)))})
@@ -48,11 +51,11 @@ def parse_snapshot(value):
             raise ValueError('Malformed protection settings.')
         data[key] = token if key == 'profile' else integer(token)
     profile = data.get('profile')
-    fixed = dict(clcv=3000, chcv=3550, ccam=0, dcam=0, cmax=200 if profile == 'v1' else 300,
+    fixed = dict(ccam=0, dcam=0, cmax=200 if profile == 'v1' else 300,
                  dmax=250 if profile == 'v1' else 300)
     if profile == 'v2':
         fixed.update(dctl=-20, dcth=55, cctl=0, ccth=45)
-    if (set(data) != {'profile', 'rev', 'fault', *fixed, *editable(profile)}
+    if (set(data) != {'profile', 'rev', 'fault', *fixed, *editable(profile, hard=True)}
             or data['fault'] not in (0, 1) or any(data[key] != val for key, val in fixed.items())):
         raise ValueError('Invalid protection settings or cutoffs.')
     return validate(data)

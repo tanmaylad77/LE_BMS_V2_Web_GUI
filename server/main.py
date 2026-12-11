@@ -417,6 +417,8 @@ def create_app(settings=None):
         session = identity(request, 'operator')
         try:
             return JSONResponse({'operation': hub.broker.submit(text, session['name'], request.cookies[COOKIE], context)}, status_code=202)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
         except CommandError as exc:
             raise HTTPException(400, str(exc))
         except RuntimeError as exc:

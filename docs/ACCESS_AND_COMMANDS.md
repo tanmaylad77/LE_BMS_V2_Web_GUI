@@ -30,6 +30,7 @@ privately as service-user data; do not put it in project storage.
 python -m server.manage create-admin owner
 python -m server.manage create-user observer --role viewer
 python -m server.manage create-user technician --role operator
+python -m server.manage create-user maintainer --role superuser
 python -m server.manage list
 python -m server.manage role technician --role viewer
 python -m server.manage disable technician
@@ -37,8 +38,7 @@ python -m server.manage enable technician
 python -m server.manage passwd owner
 ```
 
-Passwords are prompted and confirmed, never command arguments. Use 12–128
-characters. Password hashing uses salted PBKDF2-HMAC-SHA256, 600,000 iterations;
+Passwords are prompted and confirmed. The default length is 12–128 characters. In loopback mode an OS owner can add `--allow-short-local-password` to a single account creation or password reset to permit 8–11 characters. An account using that exception can authenticate only in local mode. Moving its state to LAN mode also invalidates its local-only sessions. Set a standard-length password to use that account in LAN mode. Password hashing uses salted PBKDF2-HMAC-SHA256, 600,000 iterations;
 this stdlib choice avoids a new runtime dependency. Account changes revoke that
 account's sessions. `passwd` is local-owner recovery and revokes **all** sessions.
 Disabled accounts stay disabled until explicitly enabled. OS ownership of the
@@ -49,7 +49,8 @@ local shell privileges.
 | --- | --- |
 | Viewer | Authenticated cached telemetry, serial port list, action results and live WebSocket snapshots. No serial commands, including GETs. |
 | Operator | Viewer access plus connect/disconnect, allowlisted commands, capture/RTC/SoC/capacity controls and uncertainty reconciliation. |
-| Admin | Operator access. Account administration is local CLI only in this phase; no browser account editor. |
+| Admin | Operator access. Account administration uses the local CLI. |
+| Superuser | Admin access plus correlated hard-cutoff writes on controllers advertising `txn_hprm`. The broker checks the live session role at submission, queue execution and serial handoff. |
 
 Login rotates the anonymous session. Cookies are HttpOnly and SameSite=Strict,
 and Secure in LAN mode. POST requests require an exact configured Origin, JSON,

@@ -1020,6 +1020,7 @@ input:disabled, select:disabled { color: var(--muted); opacity: .7; }
 .limit-preview figcaption { font-weight: 600; }
 .limit-preview p { font-size: .85rem; margin: 4px 0; }
 #limitChart text, #currentChart text { fill: var(--text); font-family: inherit; }
+#limitChart .draft-cutoff { stroke-dasharray: 4 4; }
 #limitChart .hard-cutoff-line { stroke: var(--bad); stroke-width: 2; }
 .hard-cutoffs::before { content: ""; display: inline-block; height: 1em; border-left: 2px solid var(--bad); margin-right: 6px; vertical-align: text-bottom; }
 #limitChart .grid-line, #currentChart .grid-line { stroke: var(--line); }

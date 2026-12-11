@@ -7,7 +7,7 @@
     <link rel="manifest" href="/static/manifest.json" />
     <meta id="appThemeColor" name="theme-color" content="#0d1117" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="/static/loup-energy.svg" />
-    <link rel="stylesheet" href="/static/styles.css?v=37" />
+    <link rel="stylesheet" href="/static/styles.css?v=hard-cutoffs" />
   </head>
   <body>
     <section id="loginPanel" class="login-panel">
@@ -175,7 +175,7 @@
               <div class="protection-fields">
                 <fieldset class="cell-voltage-settings"><legend>Cell voltage</legend>
                   <div class="voltage-setting">
-                    <label>Low hard cutoff (V)<input type="number" id="limitCLCV" step=".001" aria-describedby="deviceCLCV" readonly /></label>
+                    <label>Low hard cutoff (V)<input type="number" id="limitCLCV" min="2.500" max="3.650" required step=".001" aria-describedby="deviceCLCV" readonly /></label>
                     <small id="deviceCLCV" class="device-limit"></small>
                   </div>
                   <div class="voltage-setting">
@@ -183,7 +183,7 @@
                     <small id="deviceSLCV" class="device-limit"></small>
                   </div>
                   <div class="voltage-setting">
-                    <label>High hard cutoff (V)<input type="number" id="limitCHCV" step=".001" aria-describedby="deviceCHCV" readonly /></label>
+                    <label>High hard cutoff (V)<input type="number" id="limitCHCV" min="2.500" max="3.650" required step=".001" aria-describedby="deviceCHCV" readonly /></label>
                     <small id="deviceCHCV" class="device-limit"></small>
                   </div>
                   <div class="voltage-setting">
@@ -410,6 +410,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=can2-recovery"></script>
+    <script src="/static/app.js?v=hard-cutoffs"></script>
   </body>
 </html>

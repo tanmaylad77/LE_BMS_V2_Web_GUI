@@ -6,7 +6,7 @@ from collections import OrderedDict
 import re
 import time
 import uuid
-from .protection import parse_payload, MAX_REV, LEGACY_KEYS, LEGACY_TEMP_KEYS
+from .protection import validate, parse_payload, MAX_REV, LEGACY_KEYS, LEGACY_TEMP_KEYS
 from .commands import CommandError, normalize_command
 from .profiles import CAPACITY_CAP, EXTENDED_PACK_AH, LEGACY_PACK_AH
 from .transactions import WRITE_CAPS, parse_ack
@@ -135,8 +135,8 @@ class Broker:
                 return 'Disable operation to cancel CAN recovery before writing settings.'
             if pending is None:
                 return 'Wait for fresh operation and CAN recovery status before writing.'
-        if command.startswith('SET+PRMS='):
-            proposal = parse_payload(command.partition('=')[2])
+        if command.startswith(('SET+PRMS=', 'SET+HPRM=')):
+            proposal = parse_payload(command.partition('=')[2], hard=command.startswith('SET+HPRM='))
             state = self.hub.state
             actual = state.telemetry.get('PRMS')
             if (not getattr(self.hub, 'requires_verification', False) or not self.hub.protocol
@@ -144,6 +144,12 @@ class Broker:
                 return 'This controller does not support the requested protection settings.'
             if not actual or proposal['rev'] != actual['rev'] or actual['rev'] == MAX_REV:
                 return 'Read the current settings and review your changes again.'
+            if state.profile.hard_cutoffs_supported and actual['fault'] and command.startswith('SET+PRMS='):
+                return 'A superuser must review both hard cutoffs to repair this settings fault.'
+            try:
+                validate({**actual, **proposal})
+            except ValueError as exc:
+                return str(exc)
             if not state.protection_save_until():
                 return 'Read current settings and inhibit charge and discharge before saving.'
         if command == 'SET+OPER=1' and not self.hub.state.operation_status()['enable_until']:
@@ -173,9 +179,17 @@ class Broker:
         if not context or context != self.controller_context():
             raise HandoffRejected("Controller context changed or missing. Refresh and review before submitting.")
 
+    def command_authorized(self, token, command):
+        if command.startswith('SET+HPRM='):
+            session = self.store.session(token)
+            return bool(session and session['name'] and session['role'] == 'superuser')
+        return self.authorize(token)
+
     def submit(self, text, actor, token=None, controller_context=None):
         command = normalize_command(text, max_pack_ah=self.max_pack_ah).text
         targeted = command.startswith("SET+") and getattr(self.hub, "requires_verification", False)
+        if command.startswith('SET+HPRM=') and (not targeted or not self.command_authorized(token, command)):
+            raise PermissionError('Superuser permission and a verified controller are required.')
         if targeted and (token is None or not self.authorize(token)):
             raise RuntimeError('Operation requires an active operator session.')
         if getattr(self.hub, "requires_verification", False):
@@ -301,7 +315,7 @@ class Broker:
     def _prepare_handoff(self, op, token, key):
         if 'controller_context' in op:
             self.check_target(op['controller_context'])
-            if not self.accepting or not self.authorize(token):
+            if not self.accepting or not self.command_authorized(token, op['command']):
                 raise HandoffRejected("Operator session or connection expired before sending.")
             if not self.hub.state.profile.supports_command(op['command']) or (
                     key in WRITE_CAPS and WRITE_CAPS[key] not in self.hub.protocol['caps']):
@@ -309,13 +323,16 @@ class Broker:
             reason = self.write_restriction(op['command'])
             if reason:
                 raise HandoffRejected(reason)
-        if key in {'OPER', 'SDIR', 'PCFG', 'CAPA', 'PRMS'} and op['command'].startswith('SET+') and self.hub.state.profile.operation_supported:
+        if key in {'OPER', 'SDIR', 'PCFG', 'CAPA', 'PRMS', 'HPRM'} and op['command'].startswith('SET+') and self.hub.state.profile.operation_supported:
             self.hub.state.forget('OPER', 'C2DG')
             self.observed.pop('OPER', None)
             self.observed.pop('C2DG', None)
         if key == 'OPER' and op['command'].startswith('SET+'):
             self.hub.state.forget('CCLA', 'DCLA')
-        if key == 'PRMS' and op['command'].startswith('SET+'):
+        if key in {'PRMS', 'HPRM'} and op['command'].startswith('SET+'):
+            current = self.hub.state.telemetry['PRMS']
+            proposal = parse_payload(op['command'].partition('=')[2], hard=key == 'HPRM')
+            op['_expected_settings'] = {**current, **proposal, 'rev': current['rev'] + 1, 'fault': 0}
             self.hub.state.forget('PRMS')
             self.observed.pop('PRMS', None)
         op['sent_at'] = time.time()
@@ -338,7 +355,7 @@ class Broker:
                     if not self.accepting or op['generation'] != self.generation or not self.hub.state.connection.connected:
                         self.finish(op, 'rejected', 'Connection changed or unavailable before sending.')
                         continue
-                    if token is not None and not self.authorize(token):
+                    if token is not None and not self.command_authorized(token, op['command']):
                         self.finish(op, 'rejected', 'Session expired, revoked or no longer authorized before sending.')
                         continue
                     if 'controller_context' in op and op['controller_context'] != self.controller_context():
@@ -374,11 +391,9 @@ class Broker:
                         await asyncio.wait_for(write, self.timeout)
                         self.hub.state.note_tx(op['command'])
                         status, detail, reply = await asyncio.wait_for(self.waiter, self.timeout)
-                        if key == 'PRMS' and op.get('_transaction') and status == 'confirmed' and self.generation == op['generation']:
+                        if key in {'PRMS', 'HPRM'} and op.get('_transaction') and status == 'confirmed' and self.generation == op['generation']:
                             op['acknowledgement'] = reply
-                            proposal = parse_payload(value)
-                            proposal['rev'] += 1
-                            op['_readback'] = proposal
+                            op['_readback'] = op['_expected_settings']
                             self.waiter = asyncio.get_running_loop().create_future()
                             await asyncio.wait_for(self.hub.transport.write(b'GET+PRMS\r\n'), self.timeout)
                             self.hub.state.note_tx('GET+PRMS')
@@ -396,7 +411,7 @@ class Broker:
                         status, detail, reply = 'uncertain', 'Connection generation changed during transport handoff; outcome unknown.', None
                         op.pop('scopes', None)
                         op['persistence'] = 'not established'
-                    if status == 'confirmed' and key == 'PRMS' and op.get('_readback'):
+                    if status == 'confirmed' and key in {'PRMS', 'HPRM'} and op.get('_readback'):
                         op['verified_settings'] = parse_telemetry_line(reply).value
                     self.finish(op, status, detail, reply)
                     if op['command'].startswith('SET+') and not self.blocked and status in {'confirmed', 'rejected'}:
@@ -411,6 +426,7 @@ class Broker:
                 op.pop('_sent_monotonic', None)
                 op.pop('_transaction', None)
                 op.pop('_readback', None)
+                op.pop('_expected_settings', None)
                 self.queue.task_done()
 
     def acknowledge(self, actor):

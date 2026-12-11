@@ -174,6 +174,7 @@ function actionDescription(operation) {
   switch (key) {
     case "PSOC": return "Set SoC";
     case "CAPA": return "Set capacity";
+    case "HPRM":
     case "PRMS": return "Saved protection limits";
     case "PCFG": return "Saved cell configuration";
     case "SDIR": return "Set shunt direction";
@@ -212,6 +213,15 @@ function showOperation(operation) {
     row.textContent = `${item.command} · ${item.status} · ${actionDescription(item)}`;
     $("actionResults").appendChild(row);
   }
+}
+
+function operatorRole() {
+  return ["operator", "admin", "superuser"].includes(state.auth?.role);
+}
+
+function canChangeCutoffs(snapshot = state.latest) {
+  return state.auth?.authenticated && state.auth.role === "superuser" &&
+    snapshot?.command_control?.capabilities?.includes("txn_hprm") && !!controllerFeatures(snapshot).protection;
 }
 
 function controllerFeatures(snapshot = state.latest) {
@@ -340,7 +350,7 @@ function renderMasterEnable(snapshot) {
   const recovering = master === "RECOVERING";
   const button = $("operationToggle");
   const enable = master === "DISABLED";
-  const authorized = state.auth?.authenticated && ["operator", "admin"].includes(state.auth.role) &&
+  const authorized = state.auth?.authenticated && operatorRole() &&
     live && state.bnode.enabled && controllerFeatures(snapshot).operation === true &&
     snapshot.command_control?.capabilities?.includes("txn_oper");
   const cancelRecovery = recovering && state.operationPending !== "Disabling…";
@@ -349,7 +359,11 @@ function renderMasterEnable(snapshot) {
   const status = $("operationPermission"), hint = $("operationHint");
   status.textContent = pendingLabel || master;
   const reason = $("operationHold");
-  reason.textContent = known ? masterHoldLabel(snapshot, master) : "";
+  const source = snapshot && sourceStatus(snapshot);
+  const blocker = master === "DISABLED" && snapshot.command_control?.capabilities?.includes("operate_readiness") &&
+    source?.oready === false && ({geometry:"Pack configuration", settings_fault:"Settings fault", voltage:"Voltage data",
+      current:"Current data", temperature:"Temperature data", can2:"CAN2 transmit", zero_batch:"Awaiting zero limits"})[source.oreason];
+  reason.textContent = known ? (blocker ? "Enable blocked · " + blocker : masterHoldLabel(snapshot, master)) : "";
   reason.hidden = !reason.textContent;
   status.style.color = !known ? "var(--muted)" : recovering ? "var(--warn)" : enable ? "var(--bad)" : "var(--good)";
   hint.textContent = !known ? "" : recovering ? "Disable Operation cancels recovery." : enable ? "Edit settings below" : "To alter settings first disable here";
@@ -370,7 +384,7 @@ function submitMasterEnable() {
 
 function applyPermissions() {
   if (!state.auth) return;
-  const operator = state.auth.authenticated && ["operator", "admin"].includes(state.auth.role);
+  const operator = state.auth.authenticated && operatorRole();
   const connected = state.latest?.connection?.connected === true && state.bnode.enabled && state.latest?.command_control?.verified !== false;
   const features = controllerFeatures();
   const paused = state.latest?.command_control?.writes_paused === true;
@@ -1519,7 +1533,7 @@ function enqueueBNodeRequest(path, body, epoch = state.bnode.epoch) {
 function requestBNodeRefresh(delay = 0) {
   const capture = state.bnode;
   if (!capture.enabled || !controllerFeatures().capture || state.latest?.command_control?.verified === false) return;
-  if (state.auth && !["operator", "admin"].includes(state.auth.role)) return;
+  if (state.auth && !operatorRole()) return;
   if (capture.inFlight) { capture.pendingRefresh = true; return; }
   clearTimeout(capture.timer);
   capture.timer = setTimeout(refreshBNodeStatus, Math.max(delay, 1000 - (Date.now() - capture.lastRefreshAt)));
@@ -1775,15 +1789,16 @@ function renderCurrent(snapshot) {
 }
 
 const limitFields = {
-  slcv: ["Low cell threshold", "V"], shcv: ["High cell threshold", "V"],
+  clcv: ["Low hard cutoff", "V"], slcv: ["Low cell threshold", "V"],
+  shcv: ["High cell threshold", "V"], chcv: ["High hard cutoff", "V"],
   cnam: ["Normal charge current", "A"], csam: ["Taper charge current", "A"],
   dnam: ["Normal discharge current", "A"], dsam: ["Taper discharge current", "A"],
   dstl: ["Lower discharge temperature", "°C"], dsth: ["Upper discharge temperature", "°C"],
   cstl: ["Lower charge temperature", "°C"], csth: ["Upper charge temperature", "°C"],
 };
 
-function protectionKeys(profile) {
-  return Object.keys(limitFields).filter(key => profile === "v2" || limitFields[key][1] !== "°C");
+function protectionKeys(profile, hard = false) {
+  return Object.keys(limitFields).filter(key => (hard || !hardCutoffs.includes(key)) && (profile === "v2" || limitFields[key][1] !== "°C"));
 }
 
 const hardCutoffs = ["clcv", "chcv"];
@@ -1818,7 +1833,7 @@ function dismissProtectionReview() {
 
 function clearProtection() {
   state.protection = {identity: null, edited: new Set(), review: null, busy: false, message: "", editVersion: 0, unresolved: new Set()};
-  for (const key of [...Object.keys(limitFields), ...hardCutoffs]) {
+  for (const key of Object.keys(limitFields)) {
     const input = $("limit" + key.toUpperCase());
     input.value = "";
     input.disabled = true;
@@ -1841,8 +1856,8 @@ function clearProtection() {
 }
 
 function protectionDraft(actual) {
-  const keys = protectionKeys(actual.profile);
-  const values = {};
+  const keys = protectionKeys(actual.profile, canChangeCutoffs());
+  const values = {clcv:actual.clcv, chcv:actual.chcv};
   for (const key of keys) {
     const text = $("limit" + key.toUpperCase()).value;
     const volts = limitFields[key][1] === "V";
@@ -1851,8 +1866,10 @@ function protectionDraft(actual) {
     values[key] = volts ? Math.round(Number(text) * 1000) : Number(text);
   }
   const v = values;
-  if (!(actual.clcv < v.slcv && v.slcv < v.shcv && v.shcv < actual.chcv))
-    return {invalid: ["slcv","shcv"], error: "Cell voltage thresholds must increase between the fixed cutoffs."};
+  if (!(2500 <= v.clcv && v.clcv < v.slcv && v.slcv < v.shcv && v.shcv < v.chcv && v.chcv <= 3650))
+    return {invalid: ["clcv","slcv","shcv","chcv"], error: "Use increasing cell thresholds within 2.500–3.650 V."};
+  if (Math.ceil(v.clcv * 16 / 100) > Math.floor(v.chcv * 16 / 100))
+    return {invalid:["clcv","chcv"], error:"Widen the cutoff range to include a pack voltage in 0.1 V steps."};
   for (const [normal, taper, max] of [["cnam","csam","cmax"], ["dnam","dsam","dmax"]]) {
     if (!(0 <= v[taper] && v[taper] < v[normal] && v[normal] <= actual[max]))
       return {invalid: [normal, taper], error: "Each taper limit must be below its normal limit and within the controller’s current range."};
@@ -1864,7 +1881,9 @@ function protectionDraft(actual) {
     }
   }
   const changes = keys.filter(key => values[key] !== actual[key]);
-  return {changes, values, payload: [actual.profile, actual.rev, ...keys.map(key => values[key])].join(":")};
+  const hard = changes.some(key => hardCutoffs.includes(key)) || (actual.fault === 1 && canChangeCutoffs());
+  return {changes, values, command: hard ? "SET+HPRM=" : "SET+PRMS=",
+    payload: [actual.profile, actual.rev, ...protectionKeys(actual.profile, hard).map(key => values[key])].join(":")};
 }
 
 // Positive integer division matches Central's millivolt/whole-amp voltage policy.
@@ -1889,7 +1908,7 @@ const limitAxes = {minMv:2900, maxMv:3700, maxAmps:300, left:38, right:12, top:4
 function graphDraft() {
   const snapshot = state.latest, actual = snapshot?.telemetry?.PRMS, editor = state.protection;
   if (!actual || !editor || editor.busy || editor.review || recoveryBlocksSettings(snapshot) || !state.auth?.authenticated ||
-      !["admin","operator"].includes(state.auth.role) || !snapshot.connection?.verified ||
+      !operatorRole() || !snapshot.connection?.verified ||
       !snapshot.connection.connected || snapshot.connection.disconnecting ||
       controllerFeatures(snapshot).protection !== actual.profile || !protectionReceipt(snapshot, "PRMS").current) return null;
   const values = protectionDraft(actual).values;
@@ -1928,11 +1947,12 @@ function bindLimitGraph() {
     const matrix = svg.getScreenCTM();
     if (!matrix) return null;
     const {width, height} = svg.viewBox.baseVal;
-    return {inverse:matrix.inverse(), width, height};
+    return {inverse:matrix.inverse(), width, height, minMv:Number(svg.dataset.minMv) || limitAxes.minMv};
   };
   const point = (event, area) => {
     const pos = new DOMPoint(event.clientX, event.clientY).matrixTransform(area.inverse);
-    const {minMv,maxMv,maxAmps,left,right,top,bottom} = limitAxes;
+    const {maxMv,maxAmps,left,right,top,bottom} = limitAxes;
+    const minMv = area.minMv;
     return {
       mv: minMv + (pos.x-left)*(maxMv-minMv)/(area.width-left-right),
       amps: (area.height-bottom-pos.y)*maxAmps/(area.height-top-bottom),
@@ -1989,11 +2009,11 @@ function bindLimitGraph() {
   });
 }
 
-function renderLimitPreview(params, invalidDraft = false, editable = false) {
+function renderLimitPreview(params, invalidDraft = false, editable = false, applied = params) {
   const svg = $("limitChart");
   svg.toggleAttribute("hidden", !params);
   const width = svg.clientWidth || 450, height = svg.clientHeight || 220;
-  const signature = JSON.stringify([width, height, params, invalidDraft, editable]);
+  const signature = JSON.stringify([width, height, params, applied?.clcv, applied?.chcv, invalidDraft, editable]);
   if (svg.dataset.signature === signature) return;
   svg.dataset.signature = signature;
   const focusKey = document.activeElement?.dataset?.limitHandle;
@@ -2007,8 +2027,12 @@ function renderLimitPreview(params, invalidDraft = false, editable = false) {
   $("dischargeZone").textContent = range(p.clcv, p.slcv);
   $("normalZone").textContent = range(p.slcv, p.shcv);
   $("chargeZone").textContent = range(p.shcv, p.chcv);
-  $("cutoffValues").textContent = `Low ${(p.clcv/1000).toFixed(3)} V · High ${(p.chcv/1000).toFixed(3)} V`;
-  const {maxAmps:max, minMv, maxMv, left, top} = limitAxes;
+  const cutoffText = value => `Low ${(value.clcv/1000).toFixed(3)} V · High ${(value.chcv/1000).toFixed(3)} V`;
+  const draftCutoffs = p.clcv !== applied.clcv || p.chcv !== applied.chcv;
+  $("cutoffValues").textContent = draftCutoffs ? "Applied: " + cutoffText(applied) + " · Draft: " + cutoffText(p) : cutoffText(applied);
+  const {maxAmps:max, maxMv, left, top} = limitAxes;
+  const minMv = Math.min(limitAxes.minMv, Math.floor(Math.min(applied.clcv, p.clcv)/100)*100);
+  svg.dataset.minMv = String(minMv);
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
   const right = width - limitAxes.right, bottom = height - limitAxes.bottom;
   const x = mv => left + (mv - minMv) / (maxMv - minMv) * (right-left);
@@ -2048,12 +2072,16 @@ function renderLimitPreview(params, invalidDraft = false, editable = false) {
     }
     svgPart(svg, "path", {d:path+"H"+right, class:"limit-line "+key+"-line"});
   }
-  for (const cutoff of [p.clcv, p.chcv]) {
+  for (const key of hardCutoffs) {
+    if (p[key] !== applied[key]) line(x(p[key]), top, x(p[key]), bottom, "hard-cutoff-line draft-cutoff");
+  }
+  for (const cutoff of [applied.clcv, applied.chcv]) {
     if (cutoff >= minMv && cutoff <= maxMv) line(x(cutoff), top, x(cutoff), bottom, "hard-cutoff-line");
   }
   for (let mv = minMv; mv <= maxMv; mv += 100) {
     line(x(mv), bottom, x(mv), bottom+5, "grid-line");
-    label((mv/1000).toFixed(1), x(mv), bottom+17);
+    if (minMv >= 2900 || width >= 360 || mv === minMv || (mv-minMv >= 200 && (maxMv-mv)%200 === 0))
+      label((mv/1000).toFixed(1), x(mv), bottom+17);
   }
   label("Cell voltage (V)", (left+right)/2, height-4);
   if (!editable) return;
@@ -2075,7 +2103,7 @@ function renderLimitPreview(params, invalidDraft = false, editable = false) {
 }
 
 function protectionBaseline(actual) {
-  return actual ? [actual.profile, actual.rev, actual.fault, ...protectionKeys(actual.profile).map(key => actual[key])].join(":") : null;
+  return actual ? [actual.profile, actual.rev, actual.fault, ...protectionKeys(actual.profile, true).map(key => actual[key])].join(":") : null;
 }
 
 function protectionReceipt(snapshot, key, maxAge = 60000) {
@@ -2093,7 +2121,7 @@ function renderProtection(snapshot) {
   const schema = features.protection || (legacy.length ? (features.temperature_source === "b_nodes" ? "v2" : "v1") : null);
   const verified = snapshot.connection?.verified === true && snapshot.connection.connected && !snapshot.connection.disconnecting;
   const identity = JSON.stringify([state.sessionEpoch, snapshot.connection?.last_connected_at,
-    snapshot.command_control?.generation, snapshot.command_control?.controller_context, snapshot.connection?.controller_uid, snapshot.profile?.name, schema, !!features.protection, verified]);
+    snapshot.command_control?.generation, snapshot.command_control?.controller_context, snapshot.connection?.controller_uid, snapshot.profile?.name, schema, !!features.protection, !!canChangeCutoffs(snapshot), verified]);
   if (state.protection?.identity !== identity) {
     clearProtection();
     state.protection.identity = identity;
@@ -2107,7 +2135,7 @@ function renderProtection(snapshot) {
   for (const fieldset of document.querySelectorAll(".temperature-settings")) {
     fieldset.disabled = fieldset.hidden = schema !== "v2";
   }
-  const operator = state.auth?.authenticated && ["operator", "admin"].includes(state.auth.role);
+  const operator = state.auth?.authenticated && operatorRole();
   const master = masterStatus(snapshot);
   const recoveryBlock = recoveryBlocksSettings(snapshot, master);
   const canEdit = atomic && operator && !!actual && !editor.busy && !recoveryBlock;
@@ -2115,7 +2143,8 @@ function renderProtection(snapshot) {
   if (!operator || recoveryBlock) editor.review = null;
   for (const key of Object.keys(limitFields)) {
     const input = $("limit" + key.toUpperCase());
-    input.disabled = !canEdit || !protectionKeys(schema).includes(key);
+    if (hardCutoffs.includes(key)) input.readOnly = !canChangeCutoffs(snapshot);
+    input.disabled = !input.readOnly && (!canEdit || !protectionKeys(schema, true).includes(key));
     if (!editor.edited.has(key)) input.value = Number.isInteger(actual?.[key]) ? displayLimit(key, actual[key]) : "";
   }
   const draft = atomic && actual ? protectionDraft(actual) : {};
@@ -2134,8 +2163,7 @@ function renderProtection(snapshot) {
     const value = actual?.[key];
     const read = atomic ? receipt : protectionReceipt(snapshot, id);
     const cutoff = hardCutoffs.includes(key);
-    if (cutoff) {
-      input.disabled = false; // The markup keeps this readback read-only for every role.
+    if (cutoff && (input.readOnly || !editor.edited.has(key))) {
       input.value = read.at && Number.isInteger(value) ? displayLimit(key, value) : "";
     }
     const invalid = editor.edited.has(key) && draft.invalid?.includes(key);
@@ -2161,7 +2189,7 @@ function renderProtection(snapshot) {
       actual.clcv >= 500 && actual.chcv <= 5000 && actual.clcv < actual.slcv && actual.slcv < actual.shcv && actual.shcv < actual.chcv &&
       0 <= actual.csam && actual.csam < actual.cnam && actual.cnam <= 300 && 0 <= actual.dsam && actual.dsam < actual.dnam && actual.dnam <= 300)
     preview = actual;
-  renderLimitPreview(preview, !preview && editor.edited.size > 0, canEdit && receipt.current && !editor.review);
+  renderLimitPreview(preview, !preview && editor.edited.size > 0, canEdit && receipt.current && !editor.review, actual);
   if (!editor.busy && editor.review && (draft.payload !== editor.review.payload || protectionBaseline(actual) !== editor.review.baseline)) {
     editor.review = null;
     editor.message = "Settings changed. Review your edits again.";
@@ -2182,15 +2210,16 @@ function renderProtection(snapshot) {
     !fresh ? "Wait for fresh zero charge and discharge limits." : "";
   $("readProtection").disabled = !operator || !verified || editor.busy;
   $("reviewProtection").hidden = $("discardProtection").hidden = !atomic;
-  const repair = atomic && actual?.fault === 1 && !!draft.changes;
-  $("reviewProtection").disabled = !canEdit || (!draft.changes?.length && !repair);
+  const needsSuperuser = actual?.fault === 1 && snapshot.command_control?.capabilities?.includes("txn_hprm") && !canChangeCutoffs(snapshot);
+  const repair = atomic && !needsSuperuser && actual?.fault === 1 && !!draft.changes;
+  $("reviewProtection").disabled = !canEdit || needsSuperuser || (!draft.changes?.length && !repair);
   $("discardProtection").disabled = !operator || editor.busy || !editor.edited.size;
   $("modalProgress").textContent = editor.review && editor.busy ? "Setting limits…" : "";
   $("protectionBlock").textContent = editor.review ? (enabled ? "Disable operation before setting limits." : block) : "";
   syncProtectionDialog(!!editor.review);
-  $("saveProtection").disabled = !canEdit || !editor.review || !!block;
+  $("saveProtection").disabled = !canEdit || needsSuperuser || !editor.review || !!block;
   const status = recoveryBlock && editor.edited.size ? block : !atomic ? "Read-only controller settings." : !actual ? "Waiting for controller settings." :
-    actual.fault ? "Device reports a settings storage fault." : "";
+    needsSuperuser ? "Settings storage fault. Superuser review required." : actual.fault ? "Device reports a settings storage fault." : "";
   const hint = editor.busy ? "" : draft.error && editor.edited.size ? draft.error : "";
   $("protectionStatus").textContent = [status, editor.message, hint].filter(Boolean).join(" ");
 }
@@ -2215,7 +2244,7 @@ async function protectionAction(action) {
   let op, verifiedSet = false;
   renderProtection(state.latest);
   try {
-    const command = action === "save" ? "SET+PRMS=" + reviewed.payload : "GET+PRMS";
+    const command = action === "save" ? reviewed.command + reviewed.payload : "GET+PRMS";
     const features = controllerFeatures();
     const commands = !features.protection && action === "read" ? features.legacy_parameter_reads.map(key => "GET+" + key) : [command];
     for (const request of commands) {
@@ -2234,7 +2263,7 @@ async function protectionAction(action) {
     if (action === "save") {
       const saved = op.verified_settings;
       verifiedSet = saved?.profile === previous.profile && saved.rev === expectedRevision && saved.fault === 0 &&
-        protectionKeys(saved.profile).every(key => saved[key] === reviewed.values[key]);
+        protectionKeys(saved.profile, true).every(key => saved[key] === reviewed.values[key]);
       if (!verifiedSet) throw new Error("Protection write unverified. Read device settings and review.");
       editor.confirmedRevision = saved.rev;
       $("protectionResult").textContent = lastAction(op, "Set protection limits confirmed · revision " + saved.rev);
@@ -2243,7 +2272,7 @@ async function protectionAction(action) {
     if (state.protection !== editor) return;
     render(snapshot);
     if (state.protection !== editor) return;
-    if (!state.auth?.authenticated || !["operator","admin"].includes(state.auth.role))
+    if (!state.auth?.authenticated || !operatorRole())
       throw new Error("Operator access required.");
     const actual = state.latest.telemetry?.PRMS;
     const current = protectionReceipt(state.latest, "PRMS").current;
@@ -2262,12 +2291,13 @@ async function protectionAction(action) {
       if (version !== editor.editVersion || editor.reviewSuperseded || baseline !== protectionBaseline(actual) || onStart !== draft.payload)
         throw new Error("Device settings or draft changed. Review again.");
       if (!draft.changes || (!draft.changes.length && actual.fault !== 1)) throw new Error(draft.error || "No changes to set.");
-      editor.review = {payload: draft.payload, values: draft.values, baseline, context: state.latest.command_control?.controller_context};
+      editor.review = {command: draft.command, payload: draft.payload, values: draft.values, baseline, context: state.latest.command_control?.controller_context};
       $("protectionResult").textContent = lastAction(op, "Reviewed protection limits");
       $("protectionChanges").replaceChildren();
       if (actual.fault === 1) {
         const item = document.createElement("li");
-        item.textContent = "Save these settings to clear the protection storage fault.";
+        item.textContent = draft.command === "SET+HPRM=" ? `Confirm both hard cutoffs to repair storage: ${displayLimit("clcv", draft.values.clcv)} V and ${displayLimit("chcv", draft.values.chcv)} V.` :
+          "Save these settings to clear the protection storage fault.";
         $("protectionChanges").appendChild(item);
       }
       for (const key of draft.changes) {
