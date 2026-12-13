@@ -18,7 +18,24 @@ The macOS/Linux service creates the `LE_BMS_COM` symlink under its private direc
 
 ## Windows COM requirements
 
-Use an already installed, OS-approved **com0com** pair in the Windows **Ports** class with two distinct COM numbers. Configure the backend end's DSR pin as `dsr=ropen` to indicate when the consumer has the opposite end open. This lets the backend discard incoming telemetry while that port has no consumer. Use standard 115200 8N1 with flow control and baud emulation off. For integrity prefer overrun emulation off on the receiving end: driver-level overrun emulation can silently discard bytes independently of the backend. The dashboard verifies both PnP identities, their pair number and native COM mappings before opening the backend's virtual device. A physical USB adapter, mismatched pair, unknown driver or ambiguous mapping fails closed. An unavailable pair leaves loopback TCP usable. The service never installs a driver or changes Windows signing settings. [Driver configuration](https://github.com/datamancer/com0com/blob/master/com0com/ReadMe.txt)
+Use an already installed, OS-approved **com0com** pair in the Windows **Ports** class with two distinct COM numbers. Configure the backend end's DSR pin as `dsr=ropen` to indicate when the consumer has the opposite end open. This lets the backend discard incoming telemetry while that port has no consumer. Use standard 115200 8N1 with flow control and baud emulation off. For integrity prefer overrun emulation off on the receiving end: driver-level overrun emulation can silently discard bytes independently of the backend. The dashboard verifies both PnP identities, their pair number and native COM mappings before opening the backend's virtual device. A physical USB adapter, mismatched pair, unknown driver or ambiguous mapping fails closed. An unavailable pair leaves loopback TCP usable. The service never installs a driver or changes Windows signing settings. [Official driver configuration](https://com0com.sourceforge.net/com0com/ReadMe.txt)
+
+For a new Windows installation, install an approved signed package from the
+[original project](https://sourceforge.net/projects/com0com/files/com0com/3.0.0.0/).
+From its installation directory, create the pair with the following setup command,
+then use `setupc.exe list` to obtain its assigned COM numbers:
+
+```powershell
+.\setupc.exe --silent --wait 15 install "PortName=COM#,EmuOverrun=no,dsr=ropen" "PortName=COM#,EmuOverrun=no,dsr=ropen"
+.\setupc.exe list
+```
+
+Both endpoints must show healthy status in Device Manager. If the bus is
+installed but its children lack a driver, an administrator can install the
+included Ports-class package with `pnputil /add-driver .\comport.inf /install`.
+The package publisher must be accepted through the normal Windows trust process.
+Do not enable test signing or disable integrity checks. Windows versions differ
+in which signed driver packages they accept; TCP remains available without one.
 
 `LE_BMS_COM` is the mirror's logical name. A Windows program that accepts only numbered serial ports must use the configured consumer COM number. A program that supports sockets can use loopback TCP without any virtual COM driver.
 
@@ -39,3 +56,21 @@ python tools/check_rx_mirror.py --tcp 8766
 python tools/check_rx_mirror.py --pty
 python tools/check_rx_mirror.py --com-pair COM20 COM21
 ```
+
+## Validation, 13 December 2026
+
+Implementation `ee5c938` passed 352 Python and 126 frontend tests on macOS,
+including real local PTYs and sockets. Native Windows regression checks passed
+20 tests with two POSIX tests skipped. Linux uses the same POSIX implementation;
+a native Linux runtime was not exercised in this release.
+
+On the Windows deployment, a signed com0com pair delivered live Central data
+while the dashboard retained physical USB ownership. One serial consumer and two
+TCP consumers received the same 1675 bytes concurrently. TCP consumer input
+closed only that reader, other readers continued, serial input was discarded,
+and reopening the serial reader returned live records. A backend-only restart
+preserved the controller's firmware, enabled operation, trusted SoC and settings.
+No controller SET, firmware flash or reset was performed for this feature.
+
+Machine-specific port assignments, installer verification and deployment captures
+are kept on the coordinating Mac, outside the public repository.
