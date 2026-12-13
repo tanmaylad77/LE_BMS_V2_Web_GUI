@@ -3,22 +3,46 @@ import argparse
 import getpass
 import json
 from pathlib import Path
+from dataclasses import asdict
+from bms_gui_backend.rx_mirror import MirrorConfig
 from bms_gui_backend.discovery import validate_bench_config
 from .security import AuthStore, ROLES, Settings
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["create-admin", "create-user", "passwd", "role", "enable", "disable", "list", "bench-usb", "create-reader", "revoke-reader", "list-readers"])
+    parser.add_argument("action", choices=["create-admin", "create-user", "passwd", "role", "enable", "disable", "list", "bench-usb", "create-reader", "revoke-reader", "list-readers", "rx-mirror"])
     parser.add_argument("name", nargs="?")
     parser.add_argument("--role", choices=ROLES)
     parser.add_argument("--allow-short-local-password", action="store_true",
                         help="Permit an 8–11 character password for this loopback-only account.")
+    parser.add_argument("--tcp", type=int, nargs="?", const=8766, metavar="PORT", help="Enable local TCP RX (default 8766).")
+    parser.add_argument("--pty", action="store_true", help="Enable the LE_BMS_COM PTY on POSIX.")
+    parser.add_argument("--com-pair", nargs=2, metavar=("WRITER", "READER"), help="Use a verified Windows com0com pair.")
+    parser.add_argument("--off", action="store_true", help="Disable all mirror outputs.")
     args = parser.parse_args()
+    mirror_options = args.tcp is not None or args.pty or args.com_pair is not None
+    if (mirror_options or args.off) and args.action != "rx-mirror":
+        parser.error("Mirror options require rx-mirror.")
     if args.allow_short_local_password and args.action not in {"create-user", "create-admin", "passwd"}:
         parser.error("The local password exception applies only when setting a password.")
     store = AuthStore(Settings.from_env())
     store.initialize()
+    if args.action == "rx-mirror":
+        if args.name or args.role or (args.off and mirror_options):
+            parser.error("Use rx-mirror with output options, --off, or no options to inspect.")
+        if not mirror_options and not args.off:
+            print(store.metadata("rx-mirror") or "{}")
+            return
+        writer, reader = args.com_pair or (None, None)
+        config = MirrorConfig(args.tcp, args.pty, writer and writer.upper(), reader and reader.upper())
+        try:
+            config.validate()
+        except ValueError as exc:
+            parser.error(str(exc))
+        store.metadata("rx-mirror", json.dumps(asdict(config)))
+        print("RX mirror configuration saved. Takes effect at the next dashboard service start.")
+        return
     if args.action == "list-readers":
         for reader in store.readers():
             print(reader['name'], 'enabled' if reader['enabled'] else 'revoked')

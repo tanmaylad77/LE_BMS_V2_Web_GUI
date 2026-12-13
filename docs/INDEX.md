@@ -3,6 +3,7 @@
 - [Protection settings, readback and desktop parameter coverage](SETTINGS.md)
 - [Loup Energy dashboard, live V1 shunt and browser validation](DASHBOARD_VALIDATION_2026-12-09.md)
 - [9 December 2026 V1/V2 profiles, settings and host validation](V1_GUI_2026-12-09.md)
+- [LE_BMS_COM raw serial RX mirror](SERIAL_MIRROR.md)
 - [Node-RED / Home Assistant read-only bridge](NODE_RED_INTEGRATION.md)
 - [Install or update the Loup Energy Windows desktop app](WINDOWS_APP.md)
 - [Windows loopback setup and acceptance checks](WINDOWS_LOOPBACK.md)

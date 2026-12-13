@@ -76,6 +76,8 @@ class SerialTransport:
     ) -> None:
         self.on_line = on_line
         self.on_status = on_status
+        self.on_rx: Callable[[bytes], None] | None = None
+        self.on_rx_end: Callable[[], None] | None = None
         self.baudrate = baudrate
         self.resolve_port: Callable[[], str] | None = None
         self.port: str | None = None
@@ -144,17 +146,37 @@ class SerialTransport:
                         break
                     await self.on_status(True, None)
 
+                rx = self.on_rx  # This physical read belongs to its starting generation.
                 chunk = await asyncio.to_thread(self._serial.read, READ_CHUNK_BYTES)
                 if not chunk:
                     continue
-                for line in self._feed_read_data(chunk):
-                    await self.on_line(line)
+                await self._receive(chunk, rx)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if self.on_rx_end:
+                    self.on_rx_end()
                 await self._close_serial()
                 await self.on_status(False, str(exc))
                 await asyncio.sleep(1.0)
+
+    async def _receive(self, chunk: bytes, rx: Callable[[bytes], None] | None):
+        if rx is None:
+            for line in self._feed_read_data(chunk):
+                await self.on_line(line)
+            return
+        # Interleave exact RX slices with parser callbacks: BOOT in the middle
+        # of a native read must revoke the mirror before any following bytes.
+        start = 0
+        while start < len(chunk):
+            lf = chunk.find(b"\n", start)
+            end = lf + 1 if lf >= 0 else len(chunk)
+            raw = chunk[start:end]
+            if self.on_rx is rx:
+                rx(raw)
+            for line in self._feed_read_data(raw):
+                await self.on_line(line)
+            start = end
 
     def _feed_read_data(self, chunk: bytes) -> list[str]:
         """Timeouts delimit reads, never protocol lines. Resync oversized lines at LF."""

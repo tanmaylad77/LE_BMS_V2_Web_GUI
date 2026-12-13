@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from bms_gui_backend.rx_mirror import MirrorConfig, RxMirror
 from bms_gui_backend.discovery import UsbIdentity, bench_status, select_identity, validate_bench_config
 from bms_gui_backend.transactions import parse_identity
 from bms_gui_backend.broker import Broker, RECONCILE_KEYS
@@ -45,6 +46,7 @@ class Hub:
         self.state = BmsState()
         self.clients = {}
         self.store = store
+        self.mirror = RxMirror(store.settings.data_dir)
         self.broker = None
         self.disconnect_task = None
         self.requires_verification = True
@@ -73,6 +75,8 @@ class Hub:
         return self.selected_identity.resolve(list_serial_ports())
 
     def cancel_handshake(self):
+        self.transport.on_rx = self.transport.on_rx_end = None
+        self.mirror.reset()
         self.protocol = None
         self.state.connection.verified = False
         self.state.connection.controller_uid = self.state.connection.firmware = None
@@ -116,6 +120,10 @@ class Hub:
                 self.store.metadata('central-identity', self.selected_identity.encode())
                 self.store.metadata('central-uid', data['uid'])
                 self.store.metadata('central-reconnect', '1')
+                if self.mirror.config != MirrorConfig():
+                    self.mirror.activate(self.transport.port)
+                    self.transport.on_rx = self.mirror.publish
+                    self.transport.on_rx_end = self.mirror.reset
                 self.schedule_queries()
         except (RuntimeError, OSError, TimeoutError) as exc:
             if generation == self.broker.generation:
@@ -213,6 +221,8 @@ class Hub:
         result['command_control']['controller_context'] = self.broker.controller_context()
         result['command_control']['protection_context'] = self.broker.protection_context()
         result['selected_usb'] = json.loads(self.selected_identity.encode()) if self.selected_identity else None
+        if self.mirror.config != MirrorConfig() or self.mirror.error:
+            result["rx_mirror"] = self.mirror.status()
         return result
 
     async def broadcast(self):
@@ -255,6 +265,11 @@ def create_app(settings=None):
             hub.broker.start()
             poll = None
             try:
+                try:
+                    mirror_config = MirrorConfig(**json.loads(store.metadata('rx-mirror') or '{}'))
+                    await hub.mirror.start(mirror_config)
+                except (ValueError, TypeError, OSError) as exc:
+                    hub.mirror.error = str(exc)
                 await hub.resume_selected()
                 poll = asyncio.create_task(hub.poll())
                 yield
@@ -268,6 +283,7 @@ def create_app(settings=None):
                 if hub.disconnect_task:
                     await hub.disconnect_task
                 await hub.transport.disconnect()
+                await hub.mirror.stop()
 
     app = FastAPI(title='Loup Energy Battery Management', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.hub, app.state.store, app.state.settings = hub, store, settings

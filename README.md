@@ -28,6 +28,10 @@ and checks the controller’s reply. For protection settings it also reads back
 the complete configuration before reporting success. The controller firmware
 enforces the pack’s operating limits. [Access and command handling](docs/ACCESS_AND_COMMANDS.md)
 
+### Read Central RX from another program
+
+The optional **LE_BMS_COM** mirror delivers raw verified Central RX over local TCP, a macOS/Linux PTY, or an existing Windows com0com pair. The dashboard keeps the physical USB port. Local TCP supports multiple readers and needs no driver. [Setup and read-only smoke test](docs/SERIAL_MIRROR.md)
+
 ## Setup
 
 On Windows, install the **Loup Energy** desktop app and its per-user dashboard task with the [Windows app installer](docs/WINDOWS_APP.md).
