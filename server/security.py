@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -139,11 +140,12 @@ class AuthStore:
             CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at REAL NOT NULL, actor TEXT NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS readers(name TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, created REAL NOT NULL, enabled INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS serial_events(id INTEGER PRIMARY KEY, at REAL NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL);
             """)
 
     @contextmanager
-    def db(self):
-        db = sqlite3.connect(self.path, timeout=3)
+    def db(self, timeout=3):
+        db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
         try:
             with db:
@@ -155,6 +157,20 @@ class AuthStore:
         with self.db() as db:
             db.execute("INSERT INTO audit(at,actor,event,detail) VALUES(?,?,?,?)", (time.time(), actor or "anonymous", event, json.dumps(detail or {}, separators=(",", ":"))))
             db.execute("DELETE FROM audit WHERE id <= (SELECT COALESCE(MAX(id),0)-10000 FROM audit)")
+
+    def serial_event(self, event, detail):
+        # Connection diagnostics must never delay serial recovery on a DB lock.
+        try:
+            with self.db(timeout=.05) as db:
+                db.execute("INSERT INTO serial_events(at,event,detail) VALUES(?,?,?)",
+                           (time.time(), event, json.dumps(detail)))
+                db.execute("DELETE FROM serial_events WHERE id <= (SELECT MAX(id)-2048 FROM serial_events)")
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning("Could not retain serial diagnostic", exc_info=True)
+
+    def serial_events(self):
+        with self.db() as db:
+            return [dict(row) for row in db.execute("SELECT at,event,detail FROM serial_events ORDER BY id")]
 
     def metadata(self, key, value=None):
         with self.db() as db:

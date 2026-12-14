@@ -2,6 +2,7 @@
 import argparse
 import getpass
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from dataclasses import asdict
 from bms_gui_backend.rx_mirror import MirrorConfig
@@ -11,7 +12,7 @@ from .security import AuthStore, ROLES, Settings
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["create-admin", "create-user", "passwd", "role", "enable", "disable", "list", "bench-usb", "create-reader", "revoke-reader", "list-readers", "rx-mirror"])
+    parser.add_argument("action", choices=["create-admin", "create-user", "passwd", "role", "enable", "disable", "list", "bench-usb", "create-reader", "revoke-reader", "list-readers", "rx-mirror", "serial-events"])
     parser.add_argument("name", nargs="?")
     parser.add_argument("--role", choices=ROLES)
     parser.add_argument("--allow-short-local-password", action="store_true",
@@ -28,6 +29,11 @@ def main():
         parser.error("The local password exception applies only when setting a password.")
     store = AuthStore(Settings.from_env())
     store.initialize()
+    if args.action == "serial-events":
+        for row in store.serial_events():
+            print(json.dumps({"utc": datetime.fromtimestamp(row["at"], timezone.utc).isoformat(),
+                              "event": row["event"], **json.loads(row["detail"])}))
+        return
     if args.action == "rx-mirror":
         if args.name or args.role or (args.off and mirror_options):
             parser.error("Use rx-mirror with output options, --off, or no options to inspect.")

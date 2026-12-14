@@ -255,3 +255,17 @@ With Central firmware `e7cd3fe`, the live Windows service negotiated `txn_oper` 
 Central reported successful local CAN transmission and observed receive traffic while the operator reported the Cerbo disconnected. `SOUR.can2` agreed with the batch diagnostic. The receiver’s identity and its interpretation of the limits still require readback at the Cerbo. Operation remained inhibited throughout this check.
 
 **Debug → Serial log** shows the latest 100 receive and transmit records in receipt order. **Clear** clears this browser’s view. Subsequent identical messages appear as separate receipts. The command audit remains available independently.
+
+### USB receive watchdog and incident history
+
+A previously verified controller normally sends telemetry every two seconds. After 12 seconds without a single received byte on the open port, the backend invalidates that connection, closes the serial handle after any native write finishes, resolves the selected USB identity again and performs a fresh nonce handshake. TX traffic does not reset the receive timer. A timed-out identity check on a remembered device also triggers a reopen. Repeated failures back off from one second to at most 30 seconds. Manual Disconnect stops retries. A newly selected, unverified device has to pass its first identity check before this watchdog applies.
+
+Reconnect resumes read-only polling. An interrupted command is never replayed. Review and acknowledgement of any write pause still use the existing operator workflow. Windows keeps DTR and RTS inactive on open and bounds its output-queue drain. Recovery can reopen a usable driver and device. Loss of USB power or an unresponsive controller can still require physical attention.
+
+Use the service's Python runtime and private state directory to retrieve the connection history:
+
+```sh
+python -m server.manage serial-events
+```
+
+The private database retains the latest 2,048 connection events independently of regular polling. UTC records include port loss and its last received-line time, the first transport failure in a run and its phase, nonce-verified boot identity and the previous boot identity. If Central emits a startup report while the port is listening, the journal retains its reset reason, last firmware stage and uptime at that stage. A changed boot ID without that report establishes a restart but cannot establish its cause. Startup reports received before verification are identified as such.

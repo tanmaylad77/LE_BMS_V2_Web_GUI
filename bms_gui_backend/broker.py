@@ -82,6 +82,7 @@ class Broker:
         self.task = None
         self.observed = {}
         self.blocked = False
+        self.transport_failure_logged = False
         self.accepting = True
 
     def start(self):
@@ -99,6 +100,7 @@ class Broker:
 
     def invalidate(self, reason):
         self.generation += 1
+        self.transport_failure_logged = False
         self.observed.clear()
         if self.waiter and not self.waiter.done():
             self.waiter.set_result(('uncertain', reason, None))
@@ -383,6 +385,7 @@ class Broker:
                     self.waiter = asyncio.get_running_loop().create_future()
 
                     try:
+                        phase = 'native_write'
                         if 'controller_context' in op:
                             write = self.hub.transport.write(wire, before_handoff=lambda: self._prepare_handoff(op, token, key))
                         else:
@@ -390,13 +393,16 @@ class Broker:
                             write = self.hub.transport.write(wire)
                         await asyncio.wait_for(write, self.timeout)
                         self.hub.state.note_tx(op['command'])
+                        phase = 'response'
                         status, detail, reply = await asyncio.wait_for(self.waiter, self.timeout)
                         if key in {'PRMS', 'HPRM'} and op.get('_transaction') and status == 'confirmed' and self.generation == op['generation']:
                             op['acknowledgement'] = reply
                             op['_readback'] = op['_expected_settings']
                             self.waiter = asyncio.get_running_loop().create_future()
+                            phase = 'readback_write'
                             await asyncio.wait_for(self.hub.transport.write(b'GET+PRMS\r\n'), self.timeout)
                             self.hub.state.note_tx('GET+PRMS')
+                            phase = 'readback_response'
                             status, detail, reply = await asyncio.wait_for(self.waiter, self.timeout)
                             if status == 'confirmed':
                                 self.observed['PRMS'] = time.monotonic()
@@ -404,7 +410,13 @@ class Broker:
                         self.finish(op, 'rejected', str(exc))
                         continue
                     except (TimeoutError, RuntimeError, OSError) as exc:
-                        status, detail, reply = 'uncertain', 'Outcome unknown after transport attempt: ' + (str(exc) or 'response timeout'), None
+                        reason = str(exc) or f'{phase} timeout'
+                        if not self.transport_failure_logged:
+                            self.store.serial_event('transport_failure', {
+                                'service': self.service_id, 'generation': op['generation'],
+                                'key': key, 'phase': phase, 'error': reason[:256]})
+                            self.transport_failure_logged = True
+                        status, detail, reply = 'uncertain', 'Outcome unknown after transport attempt: ' + reason, None
                         op.pop('scopes', None)
                         op['persistence'] = 'not established'
                     if op['generation'] != self.generation:
@@ -413,6 +425,8 @@ class Broker:
                         op['persistence'] = 'not established'
                     if status == 'confirmed' and key in {'PRMS', 'HPRM'} and op.get('_readback'):
                         op['verified_settings'] = parse_telemetry_line(reply).value
+                    if status == 'confirmed':
+                        self.transport_failure_logged = False
                     self.finish(op, status, detail, reply)
                     if op['command'].startswith('SET+') and not self.blocked and status in {'confirmed', 'rejected'}:
                         self.store.metadata('write-quarantine', '0')

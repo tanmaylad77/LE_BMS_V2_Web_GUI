@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -15,6 +16,8 @@ LineCallback = Callable[[str], Awaitable[None]]
 StatusCallback = Callable[[bool, str | None], Awaitable[None]]
 MAX_LINE_BYTES = 8192
 READ_CHUNK_BYTES = 1024
+RX_SILENCE_SECONDS = 12.0
+RETRY_MAX_SECONDS = 30.0
 
 
 async def _retain_native(pending: asyncio.Task) -> bool:
@@ -67,6 +70,19 @@ def _open_native(port: str, baudrate: int) -> serial.Serial:
     return device
 
 
+def _drain_output(device):
+    # pySerial's Windows flush loops on out_waiting with no deadline even
+    # when the underlying write itself has a timeout.
+    if sys.platform == 'win32' and isinstance(device, serial.SerialBase):
+        deadline = time.monotonic() + device.write_timeout
+        while device.out_waiting:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Serial output queue did not drain.")
+            time.sleep(.02)
+    else:
+        device.flush()
+
+
 class SerialTransport:
     def __init__(
         self,
@@ -78,6 +94,10 @@ class SerialTransport:
         self.on_status = on_status
         self.on_rx: Callable[[bytes], None] | None = None
         self.on_rx_end: Callable[[], None] | None = None
+        self.watch_rx = False  # Enabled only for a previously verified USB identity.
+        self.verification_timed_out = False
+        self.last_rx_at: float | None = None
+        self._recovering = False
         self.baudrate = baudrate
         self.resolve_port: Callable[[], str] | None = None
         self.port: str | None = None
@@ -116,7 +136,7 @@ class SerialTransport:
 
     async def write(self, data: bytes, *, before_handoff: Callable[[], None] | None = None) -> None:
         async with self._write_lock:
-            if self._stop_event.is_set() or not self.connected or self._serial is None:
+            if self._recovering or self._stop_event.is_set() or not self.connected or self._serial is None:
                 raise RuntimeError("Serial port is not connected.")
             serial_obj = self._serial
             if before_handoff is not None:
@@ -125,7 +145,7 @@ class SerialTransport:
                 written = serial_obj.write(data)
                 if written != len(data):
                     raise RuntimeError("Partial serial write; command outcome unknown.")
-                serial_obj.flush()
+                _drain_output(serial_obj)
             pending = asyncio.create_task(asyncio.to_thread(handoff))
             # Repeated cancellation (deadline, then service shutdown) must not
             # cancel the retained task or release ownership of its OS I/O.
@@ -137,6 +157,9 @@ class SerialTransport:
             pending.result()
 
     async def _reader_loop(self) -> None:
+        clock = asyncio.get_running_loop().time
+        retry_delay = 1.0
+        opened_at = clock()
         while not self._stop_event.is_set():
             try:
                 if self._serial is None or not self._serial.is_open:
@@ -144,21 +167,37 @@ class SerialTransport:
                     if self._stop_event.is_set():
                         await self._close_serial()
                         break
+                    opened_at = clock()
+                    self.last_rx_at = None
+                    self.verification_timed_out = self._recovering = False
                     await self.on_status(True, None)
 
                 rx = self.on_rx  # This physical read belongs to its starting generation.
                 chunk = await asyncio.to_thread(self._serial.read, READ_CHUNK_BYTES)
+                now = clock()
+                if self.watch_rx and self.verification_timed_out and now - opened_at >= RX_SILENCE_SECONDS:
+                    raise TimeoutError("Selected controller identity handshake timed out; reopening USB.")
                 if not chunk:
+                    silence = now - (self.last_rx_at if self.last_rx_at is not None else opened_at)
+                    if self.watch_rx and silence >= RX_SILENCE_SECONDS:
+                        raise TimeoutError(f"No serial RX for {silence:.1f}s; reopening selected USB.")
                     continue
+                self.last_rx_at = now
+                if now - opened_at >= RX_SILENCE_SECONDS and not self.verification_timed_out:
+                    retry_delay = 1.0
                 await self._receive(chunk, rx)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                self._recovering = True
                 if self.on_rx_end:
                     self.on_rx_end()
-                await self._close_serial()
+                # Invalidate queued commands and old observations before waiting
+                # for the native writer to release its handle.
                 await self.on_status(False, str(exc))
-                await asyncio.sleep(1.0)
+                await self._close_serial()
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(RETRY_MAX_SECONDS, retry_delay * 2)
 
     async def _receive(self, chunk: bytes, rx: Callable[[bytes], None] | None):
         if rx is None:

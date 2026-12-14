@@ -74,6 +74,14 @@ class Hub:
             raise RuntimeError('Known bench instrument cannot be selected as Central.')
         return self.selected_identity.resolve(list_serial_ports())
 
+    def serial_event(self, event, **fields):
+        self.store.serial_event(event, {
+            "service": self.broker.service_id, "generation": self.broker.generation,
+            "port": self.transport.port, "last_rx_line_utc": self.state.connection.last_line_at,
+            "verified": self.state.connection.verified,
+            **fields,
+        })
+
     def cancel_handshake(self):
         self.transport.on_rx = self.transport.on_rx_end = None
         self.mirror.reset()
@@ -117,6 +125,11 @@ class Hub:
                 self.state.connection.verification = 'verified Central'
                 self.state.connection.controller_uid = data['uid']
                 self.state.connection.firmware = data['fw']
+                self.transport.watch_rx = True
+                self.transport.verification_timed_out = False
+                self.serial_event("verified", uid=data['uid'], firmware=data['fw'],
+                                  boot=data['boot'], previous_boot=previous_boot,
+                                  writes_paused=self.broker.blocked)
                 self.store.metadata('central-identity', self.selected_identity.encode())
                 self.store.metadata('central-uid', data['uid'])
                 self.store.metadata('central-reconnect', '1')
@@ -129,6 +142,8 @@ class Hub:
             if generation == self.broker.generation:
                 self.state.connection.verification = 'unverified / read-only'
                 self.state.connection.error = str(exc) or 'Central handshake timed out; commands and polling disabled.'
+                self.transport.verification_timed_out = isinstance(exc, TimeoutError)
+                self.serial_event("verification_failed", error=self.state.connection.error)
         finally:
             if self.handshake_reply is reply:
                 self.handshake_reply = None
@@ -143,6 +158,7 @@ class Hub:
         except (TypeError, ValueError):
             return
         self.transport.resolve_port = self.resolve_selected
+        self.transport.watch_rx = bool(self.selected_uid)
         await self.transport.connect('Selected Central USB')
 
     async def handle_line(self, line):
@@ -155,6 +171,8 @@ class Hub:
             return
         parsed = parse_telemetry_line(line, max_pack_ah=self.broker.max_pack_ah)
         if parsed.level == 'ok' and parsed.key == 'BOOT':
+            self.serial_event("boot_report", **{key: parsed.value[key] for key in
+                              ('count', 'reset', 'last_stage', 'last_ms') if type(parsed.value.get(key)) is int})
             self.broker.invalidate('Controller BOOT; previous attribution invalidated.')
             self.broker.blocked = True
             self.store.metadata('write-quarantine', '1')
@@ -168,6 +186,9 @@ class Hub:
 
     async def handle_status(self, connected, error):
         previous = self.state.connection.connected
+        if previous != connected or error and error != self.state.connection.error:
+            self.serial_event("port_open" if connected else "port_loss" if error else "port_closed",
+                              error=error, boot=(self.protocol or {}).get('boot'))
         if connected != previous:
             self.cancel_handshake()
             self.broker.invalidate('Serial connection changed; outcome unknown.')
@@ -418,6 +439,7 @@ def create_app(settings=None):
             hub.selected_uid = hub.store.metadata('central-uid') if hub.store.metadata('central-identity') == selected.encode() else None
             hub.selected_identity = selected
             hub.transport.resolve_port = hub.resolve_selected
+            hub.transport.watch_rx = bool(hub.selected_uid)
             hub.broker.accepting = True
             await hub.transport.connect(body.port.strip())
         store.audit(session['name'], 'connect', {'port': body.port.strip()})
