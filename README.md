@@ -2,7 +2,7 @@
 
 Local dashboard for explicitly verified Central V1/V2 profiles at 115200 baud. V2 uses B-node voltage/temperature and cumulative-current nodes. Experimental V1 uses onboard BMIC voltage, legacy raw-shunt host integration and external temperature monitoring. Unknown models remain unverified. V1 is not pack-qualified merely because the dashboard can display it.
 
-The **Settings** page shows controller protection limits, pack geometry, current direction and state of charge. On supported firmware, operators can review and save taper thresholds and current limits. A local-owner provisioned superuser can also change both hard cell-voltage cutoffs on firmware advertising `txn_hprm`. [Settings guide](docs/SETTINGS.md)
+The **Settings** page shows controller protection limits, pack geometry, current direction and state of charge. On supported firmware, operators can select voltage or state-of-charge taper, review current limits up to 300 A charge and 400 A discharge, and enter cell capacity in 0.1 Ah steps. A local-owner provisioned superuser can also change both hard cell-voltage cutoffs on firmware advertising `txn_hprm`. [Settings guide](docs/SETTINGS.md)
 
 Documentation: [index](docs/INDEX.md), [access and command handling](docs/ACCESS_AND_COMMANDS.md). Detailed commissioning evidence is retained locally, outside public Git history.
 
@@ -12,7 +12,7 @@ The Pack badge uses a static colour and text label. The 16 px SoC bar shows the 
 
 The Dashboard cell voltage chart spans 2.9–3.7 V in 0.1 V steps. An arrow at either edge marks an out-of-range reading, and the caption gives its cell number and measured voltage.
 
-The Dashboard shunt plot uses a fixed −300 to +300 A scale. Each fresh stream report briefly highlights the live channels, including equal-valued readings. Reduced-motion preferences suppress the pulse. A cap marks each measured value, dashed marks indicate held readings, and **n/a** identifies unavailable channels. Values beyond the scale retain their numeric labels at the chart edge.
+The Dashboard shunt plot uses a fixed ±400 A scale with `soc_ramp` firmware and ±300 A on earlier controllers. Each fresh stream report briefly highlights the live channels, including equal-valued readings. Reduced-motion preferences suppress the pulse. A cap marks each measured value, dashed marks indicate held readings, and **n/a** identifies unavailable channels. Values beyond the scale retain their numeric labels at the chart edge.
 
 In **Debug → Serial Log**, scroll up to pause following new entries. **Jump to latest** or scrolling to the bottom resumes following. The paused pane keeps its visible history of up to 100 records while the live buffer continues to collect the newest 100.
 
@@ -104,11 +104,14 @@ GET+RTCS
 GET+SOUR
 GET+SDIR
 GET+PCFG
+GET+PC10
+GET+CA10
 GET+PRMS
 SET+PRMS=<profile>:<expected revision>:<ordinary settings in schema order>
 SET+HPRM=<profile>:<expected revision>:<hard cutoffs and ordinary settings in schema order>
 SET+SDIR=<0 normal or 1 reversed>
 SET+PCFG=<cellAh>:16:<parallel>
+SET+PC10=<cellTenthsAh>:16:<parallel>
 SET+RTCT=<UTC Unix seconds>
 SET+CAPA=<1..10000 with pack_capacity_10000, otherwise 1..2000>
 SET+PSOC=<0..10000>
@@ -177,7 +180,7 @@ Important scaling:
 - `VCEL`: shown as 16 raw mV values.
 - `ISHN`: firmware centi-amps, displayed as amps.
 - `IINS`: firmware mA, displayed as amps independently of `ISHN`.
-- `CAPA`: integer Ah; `TEMP`: tenths of a degree C, normalized to C.
+- `CAPA` on the serial wire uses whole Ah. On precise controllers the backend reads `CA10` and `PC10` in integer tenths and exposes capacity in Ah; `TEMP`: tenths of a degree C, normalized to C.
 
 **Dashboard** plots the 16 cell voltages and eight shunt channels. A filled marker shows a live reading, including zero or a small current. An outlined marker and “held” label identify the last valid value. A cross marks a channel without a valid reading. The chart also provides an accessible description of each channel and held age. V2 has a selector for cumulative and instantaneous current. Each stream uses its own firmware freshness flags. Debug shows the selected channel and its zero-based CAN address.
 

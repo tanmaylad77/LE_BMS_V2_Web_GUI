@@ -33,13 +33,13 @@ def valid_observation(line, key, *, max_pack_ah=LEGACY_PACK_AH):
         if not re.fullmatch(r'[0-9]{1,9}', raw):
             return False
         return 0 <= int(raw) <= 10000
-    if key in {'CAPA', 'RCAP'}:
+    if key in {'CAPA', 'CA10', 'RCAP'}:
         return bool(re.fullmatch(r'[0-9]{1,9}', raw))  # Parser also checks the negotiated ceiling.
     if key in LEGACY_KEYS + LEGACY_TEMP_KEYS:
         return type(parsed.value) is int and -32768 <= parsed.value <= 32767
     if key in {'SDIR', 'OPER'}:
         return type(parsed.value) is int and parsed.value in (0, 1)
-    if key in {'PCFG', 'SOUR', 'C2DG', 'C2FL', 'PRMS'}:
+    if key in {'PCFG', 'PC10', 'SOUR', 'C2DG', 'C2FL', 'PRMS'}:
         return isinstance(parsed.value, dict)
     if key in {'RTCT', 'RTCS'}:
         return True  # Parser validates complete shape and range.
@@ -110,7 +110,7 @@ class Broker:
         connection = self.hub.state.connection
         if (getattr(self.hub, 'requires_verification', False) and connection.connected
                 and connection.verified and not connection.disconnecting and self.hub.protocol
-                and CAPACITY_CAP in self.hub.protocol['caps']):
+                and bool({CAPACITY_CAP, 'txn_pc10'} & self.hub.protocol['caps'])):
             return EXTENDED_PACK_AH
         return LEGACY_PACK_AH
 
@@ -138,7 +138,7 @@ class Broker:
             if pending is None:
                 return 'Wait for fresh operation and CAN recovery status before writing.'
         if command.startswith(('SET+PRMS=', 'SET+HPRM=')):
-            proposal = parse_payload(command.partition('=')[2], hard=command.startswith('SET+HPRM='))
+            proposal = parse_payload(command.partition('=')[2], hard=command.startswith('SET+HPRM='), modern_limits=self.hub.state.profile.soc_ramp)
             state = self.hub.state
             actual = state.telemetry.get('PRMS')
             if (not getattr(self.hub, 'requires_verification', False) or not self.hub.protocol
@@ -146,6 +146,9 @@ class Broker:
                 return 'This controller does not support the requested protection settings.'
             if not actual or proposal['rev'] != actual['rev'] or actual['rev'] == MAX_REV:
                 return 'Read the current settings and review your changes again.'
+            if (('ramp' in proposal and not state.profile.soc_ramp) or
+                    ('ramp' not in proposal and actual.get('ramp') == 1)):
+                return 'Taper mode has changed or is unsupported. Read the settings and review again.'
             if state.profile.hard_cutoffs_supported and actual['fault'] and command.startswith('SET+PRMS='):
                 return 'A superuser must review both hard cutoffs to repair this settings fault.'
             try:
@@ -188,7 +191,7 @@ class Broker:
         return self.authorize(token)
 
     def submit(self, text, actor, token=None, controller_context=None):
-        command = normalize_command(text, max_pack_ah=self.max_pack_ah).text
+        command = normalize_command(text, max_pack_ah=self.max_pack_ah, modern_limits=self.hub.state.profile.soc_ramp).text
         targeted = command.startswith("SET+") and getattr(self.hub, "requires_verification", False)
         if command.startswith('SET+HPRM=') and (not targeted or not self.command_authorized(token, command)):
             raise PermissionError('Superuser permission and a verified controller are required.')
@@ -251,7 +254,7 @@ class Broker:
             if parsed.key != 'PRMS' or parsed.level != 'ok':
                 return
             expected = op['_readback']
-            if all(parsed.value.get(k) == v for k, v in expected.items()) and parsed.value['fault'] == 0:
+            if parsed.value == expected and parsed.value['fault'] == 0:
                 self.waiter.set_result(('confirmed', 'Settings saved and verified against controller readback.', line))
             else:
                 self.waiter.set_result(('uncertain', 'Controller readback differs from the acknowledged settings.', line))
@@ -261,7 +264,7 @@ class Broker:
             ack = parse_ack(line, transaction)
             if ack:
                 status = 'confirmed' if ack['status'] == 'applied' else 'rejected' if ack['status'] == 'rejected' else 'uncertain'
-                if ack['key'] in {'SDIR','PCFG'} and ack['status'] in {'applied','partial','uncertain'}:
+                if ack['key'] in {'SDIR','PCFG','PC10'} and ack['status'] in {'applied','partial','uncertain'}:
                     self.hub.state.invalidate_current(ack['key'])
                 if cmd == 'SET+OPER=0' and ack['status'] == 'applied':
                     # A zero received while Disable was in flight predates confirmed inhibition.
@@ -285,7 +288,7 @@ class Broker:
             return
         if cmd == 'GET+PRMS':
             result = parse_telemetry_line(line)
-            if result.key != 'PRMS' or result.level != 'ok' or result.value['profile'] != self.hub.state.profile.protection_profile:
+            if result.key != 'PRMS' or result.level != 'ok' or ('ramp' in result.value) != self.hub.state.profile.soc_ramp or result.value['profile'] != self.hub.state.profile.protection_profile:
                 return
         if cmd.startswith('GET+') and valid_observation(line, cmd[4:], max_pack_ah=self.max_pack_ah):
             match = ('confirmed', 'Fresh observed state; query attribution and persistence are not established.', line)
@@ -309,6 +312,8 @@ class Broker:
                 match = ('rejected', line[3:], line)
             if key == 'RTCT' and line in {'ER+RTCT=write_failed', 'ER+RTCT=readback_failed'}:
                 match = ('uncertain', 'Clock write/readback failed; partial change is possible.', line)
+        if cmd in {'GET+PCFG', 'GET+CAPA'} and line == f"ER+{cmd[4:]}=fractional_capacity":
+            match = ('rejected', 'Whole-Ah read cannot represent this capacity. Use PC10 or CA10.', line)
         if line.startswith('ER+CODE='):
             match = ('uncertain', 'Generic device error has no command identity.', line)
         if match:
@@ -325,7 +330,7 @@ class Broker:
             reason = self.write_restriction(op['command'])
             if reason:
                 raise HandoffRejected(reason)
-        if key in {'OPER', 'SDIR', 'PCFG', 'CAPA', 'PRMS', 'HPRM'} and op['command'].startswith('SET+') and self.hub.state.profile.operation_supported:
+        if key in {'OPER', 'SDIR', 'PCFG', 'PC10', 'CAPA', 'PRMS', 'HPRM'} and op['command'].startswith('SET+') and self.hub.state.profile.operation_supported:
             self.hub.state.forget('OPER', 'C2DG')
             self.observed.pop('OPER', None)
             self.observed.pop('C2DG', None)
@@ -333,7 +338,7 @@ class Broker:
             self.hub.state.forget('CCLA', 'DCLA')
         if key in {'PRMS', 'HPRM'} and op['command'].startswith('SET+'):
             current = self.hub.state.telemetry['PRMS']
-            proposal = parse_payload(op['command'].partition('=')[2], hard=key == 'HPRM')
+            proposal = parse_payload(op['command'].partition('=')[2], hard=key == 'HPRM', modern_limits=self.hub.state.profile.soc_ramp)
             op['_expected_settings'] = {**current, **proposal, 'rev': current['rev'] + 1, 'fault': 0}
             self.hub.state.forget('PRMS')
             self.observed.pop('PRMS', None)

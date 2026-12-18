@@ -26,6 +26,8 @@ their existing behaviour. Machine tokens have no browser idle timeout; revoke
 them when no longer needed. Never put tokens in URLs, flow code, Git, Debug
 messages or logs. Use a different credential for Home Assistant.
 
+The additive `derived.integration.capacity_ah` field contains the latest verified pack-capacity reading in Ah (for example, 1884.6). It becomes null after 60 seconds without an update or when disconnected. The read-only response retains schema version 1. Existing voltage, signed current, power and SoC fields keep their units.
+
 ## Import the concrete example
 
 Import [node_red_readonly.json](../examples/node_red_readonly.json) in Node-RED.

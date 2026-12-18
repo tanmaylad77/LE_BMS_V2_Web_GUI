@@ -21,12 +21,12 @@ def test_geometry_is_parallel_only_and_readback_is_strict():
         assert parse_telemetry_line('OK+PCFG='+value).level=='warning'
 
 
-@pytest.mark.parametrize('key,value,expected', [('PCFG','314:16:6','1884'),('SDIR','1','1')])
+@pytest.mark.parametrize('key,value,expected', [('PCFG','314:16:6','1884'),('PC10','3141:16:6','18846'),('SDIR','1','1')])
 @pytest.mark.parametrize('status', ['applied','partial','rejected'])
 def test_correlated_geometry_polarity_scopes_and_clear_current_cache(tmp_path,key,value,expected,status):
     async def scenario():
         hub=verified_hub(tmp_path);broker=hub.broker
-        caps=hub.protocol['caps']|{'txn_pcfg','txn_sdir'}
+        caps=hub.protocol['caps']|{'txn_pcfg','txn_pc10','txn_sdir'}
         hub.protocol['caps']=caps
         hub.state.profile=negotiated_profile('LE_BMS_A_V2_Central',caps)
         for line in ('OK+ISHN=123,0','OK+CFRESH=1,0','OK+SVAL=1'):
@@ -37,7 +37,8 @@ def test_correlated_geometry_polarity_scopes_and_clear_current_cache(tmp_path,ke
             txn=broker.current['_transaction']
             ack=acknowledgement(txn,status,value=expected,ram='unchanged' if status=='rejected' else 'verified',nvs='na' if status=='rejected' else 'unverified' if status=='partial' else 'verified')
             assert parse_ack(ack,txn)
-            if key=='PCFG':assert parse_ack(ack.replace('value=1884','value=314'),txn) is None
+            if key in {'PCFG', 'PC10'}:
+                assert parse_ack(ack.replace('value='+expected, 'value=314'), txn) is None
             broker.observe(ack)
         hub.transport.write.side_effect=write;broker.start()
         op=broker.submit(f'SET+{key}={value}', 'operator', 'operator-session', broker.controller_context());await broker.queue.join()

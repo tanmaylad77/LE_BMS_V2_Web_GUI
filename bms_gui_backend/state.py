@@ -93,8 +93,18 @@ class BmsState:
             return True
 
         if parsed.key == "PRMS" and (parsed.level != "ok" or not self.profile.protection_profile
+                                     or ("ramp" in parsed.value) != self.profile.soc_ramp
                                      or parsed.value["profile"] != self.profile.protection_profile):
             self.forget("PRMS")
+            return False
+        aliases = {"PC10": "PCFG", "CA10": "CAPA"}
+        if parsed.key in aliases:
+            if not self.profile.precise_capacity:
+                return False
+            if parsed.level != "ok":
+                self.forget(parsed.key, aliases[parsed.key], "CAPA")
+                return False
+        if self.profile.precise_capacity and parsed.key in {"PCFG", "CAPA"}:
             return False
         if parsed.key in {"OPER", "C2DG", "C2FL"}:
             if not self.profile.supports_command("GET+" + parsed.key):
@@ -121,7 +131,11 @@ class BmsState:
             self.settings_fault_latched = parsed.value["settings_fault"]
         self.telemetry[parsed.key] = parsed.value
         self.updated_at[parsed.key] = utc_now_iso()
-        if parsed.key == "PCFG":
+        if parsed.key in aliases:
+            alias = aliases[parsed.key]
+            self.telemetry[alias] = parsed.value
+            self.updated_at[alias] = self.updated_at[parsed.key]
+        if parsed.key in {"PCFG", "PC10"}:
             self.telemetry["CAPA"] = parsed.value["pack"]
             self.updated_at["CAPA"] = self.updated_at["PCFG"]
         if parsed.key == "BCLR" and parsed.value == 1:
@@ -132,7 +146,7 @@ class BmsState:
 
     def invalidate_current(self, setting=None):
         self.measurement_revision += 1
-        keys = ('ISHN','CFRESH','IINS','IFRESH','IPCK','WPCK','ICLK','SVAL','SOUR','PSOC','RCAP','OPER','C2DG') + (('PCFG','CAPA') if setting == 'PCFG' else ('SDIR',) if setting == 'SDIR' else ())
+        keys = ('ISHN','CFRESH','IINS','IFRESH','IPCK','WPCK','ICLK','SVAL','SOUR','PSOC','RCAP','OPER','C2DG') + (('PCFG','CAPA','PC10','CA10') if setting in {'PCFG','PC10'} else ('SDIR',) if setting == 'SDIR' else ())
         self.forget(*keys)
 
     def forget(self, *keys):
@@ -220,7 +234,7 @@ class BmsState:
                 "baudrate": self.profile.baudrate,
                 "cell_count": self.profile.cell_count,
                 "features": self.profile.features(),
-                "commands": [command for command in (*self.profile.allowed_commands, "GET+RTCT", "GET+RTCS", "GET+SOUR", "GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG", "GET+C2FL", "GET+PRMS") if self.profile.supports_command(command)],
+                "commands": [command for command in (*self.profile.allowed_commands, "GET+RTCT", "GET+RTCS", "GET+SOUR", "GET+SDIR", "GET+PCFG", "GET+PC10", "GET+CA10", "GET+OPER", "GET+C2DG", "GET+C2FL", "GET+PRMS") if self.profile.supports_command(command)],
             },
             "connection": self.connection.__dict__,
             "telemetry": self.telemetry,

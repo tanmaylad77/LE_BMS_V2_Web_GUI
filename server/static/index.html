@@ -172,6 +172,11 @@
           <p id="protectionReceipt" class="muted"></p>
           <div class="protection-layout">
             <form id="protectionForm">
+              <fieldset id="rampSettings" hidden disabled><legend>Taper mode</legend>
+                <label>Control by<select id="limitRAMP"><option value="0">Cell voltage</option><option value="1">State of charge</option></select></label>
+                <small id="deviceRAMP" class="device-limit"></small>
+                <p id="rampFallback" class="muted"></p>
+              </fieldset>
               <div class="protection-fields">
                 <fieldset class="cell-voltage-settings"><legend>Cell voltage</legend>
                   <div class="voltage-setting">
@@ -179,7 +184,7 @@
                     <small id="deviceCLCV" class="device-limit"></small>
                   </div>
                   <div class="voltage-setting">
-                    <label>Low taper threshold (V)<input type="number" id="limitSLCV" step=".001" aria-describedby="deviceSLCV" required /></label>
+                    <label><span id="captionLowVoltage">Low taper threshold (V)</span><input type="number" id="limitSLCV" step=".001" aria-describedby="deviceSLCV" required /></label>
                     <small id="deviceSLCV" class="device-limit"></small>
                   </div>
                   <div class="voltage-setting">
@@ -187,18 +192,20 @@
                     <small id="deviceCHCV" class="device-limit"></small>
                   </div>
                   <div class="voltage-setting">
-                    <label>High taper threshold (V)<input type="number" id="limitSHCV" step=".001" aria-describedby="deviceSHCV" required /></label>
+                    <label><span id="captionHighVoltage">High taper threshold (V)</span><input type="number" id="limitSHCV" step=".001" aria-describedby="deviceSHCV" required /></label>
                     <small id="deviceSHCV" class="device-limit"></small>
                   </div>
                 </fieldset>
                 <fieldset><legend>Charge current</legend>
                   <label>Normal limit (A)<input type="number" id="limitCNAM" step="1" aria-describedby="deviceCNAM" required /></label><small id="deviceCNAM" class="device-limit"></small>
-                  <label>Taper limit (A)<input type="number" id="limitCSAM" step="1" aria-describedby="deviceCSAM" required /></label><small id="deviceCSAM" class="device-limit"></small>
+                  <div class="voltage-setting" id="groupCSOC" hidden><label>Charge taper starts (%)<input type="number" id="limitCSOC" aria-describedby="deviceCSOC" min=".01" max="99.99" step=".01" required disabled /></label><small id="deviceCSOC" class="device-limit"></small></div>
+                  <label><span id="captionCSAM">Taper limit (A)</span><input type="number" id="limitCSAM" step="1" aria-describedby="deviceCSAM" required /></label><small id="deviceCSAM" class="device-limit"></small>
 
                 </fieldset>
                 <fieldset><legend>Discharge current</legend>
                   <label>Normal limit (A)<input type="number" id="limitDNAM" step="1" aria-describedby="deviceDNAM" required /></label><small id="deviceDNAM" class="device-limit"></small>
-                  <label>Taper limit (A)<input type="number" id="limitDSAM" step="1" aria-describedby="deviceDSAM" required /></label><small id="deviceDSAM" class="device-limit"></small>
+                  <div class="voltage-setting" id="groupDSOC" hidden><label>Discharge taper starts (%)<input type="number" id="limitDSOC" aria-describedby="deviceDSOC" min=".01" max="99.99" step=".01" required disabled /></label><small id="deviceDSOC" class="device-limit"></small></div>
+                  <label><span id="captionDSAM">Taper limit (A)</span><input type="number" id="limitDSAM" step="1" aria-describedby="deviceDSAM" required /></label><small id="deviceDSAM" class="device-limit"></small>
 
                 </fieldset>
                 <fieldset class="temperature-settings" hidden disabled><legend>Charge temperature</legend>
@@ -220,8 +227,8 @@
               <p id="protectionStatus" role="status" class="muted"></p>
             </form>
             <figure class="limit-preview">
-              <figcaption>Voltage-only current limits</figcaption>
-              <span id="limitHandleKeys" hidden>Up and down adjust amperes. On taper points, left and right adjust millivolts. Hold Shift for steps of ten.</span>
+              <figcaption id="previewTitle">Voltage-only current limits</figcaption>
+              <span id="limitHandleKeys" hidden>Up and down adjust amperes. On taper points, left and right adjust voltage by 1 mV or state of charge by 0.01%. Hold Shift for steps of ten.</span>
               <svg id="limitChart" viewBox="0 0 450 220" role="img" aria-label="Draft voltage-only current limits"></svg>
               <div id="curveZones" hidden>
                 <dl class="curve-zones">
@@ -410,6 +417,6 @@
         </section>
       </section>
     </main>
-    <script src="/static/app.js?v=hard-cutoffs"></script>
+    <script src="/static/app.js?v=soc-ramp-1"></script>
   </body>
 </html>

@@ -1128,7 +1128,7 @@ test('applicable fields and native required constraints follow the verified prof
   const html = fs.readFileSync(path.join(__dirname, '../server/static/index.html'), 'utf8');
   assert.match(html, /id="controllerTitle">Battery Management System</);
   const required = [...html.matchAll(/<input type="number" id="limit([A-Z]{4})"[^>]+required/g)].map(match => match[1]);
-  assert.equal(required.length,12);
+  assert.equal(required.length,14);
   view.context.document.querySelectorAll = selector => selector === '.temperature-settings' ? [thermal] : [];
   for (const schema of ['v1','v2','v1']) {
     const model = settingsSnapshot(schema);
@@ -1139,7 +1139,7 @@ test('applicable fields and native required constraints follow the verified prof
     assert.equal(thermal.disabled, schema === 'v1');
     for (const id of required) {
       const input = view.elements.get('limit'+id);
-      assert.equal(input.disabled, schema === 'v1' && id.includes('T'));
+      assert.equal(input.disabled, id.endsWith('SOC') || (schema === 'v1' && id.includes('T')));
       assert.ok(input.disabled || input.value !== '', id + ' blocks a valid native submit');
     }
   }
@@ -2424,4 +2424,59 @@ test('superuser reviews and verifies both hard cutoffs without changing ordinary
   view.run(data,'state.auth.role="admin"; render(snapshot)');
   assert.match(view.elements.get('protectionStatus').textContent,/Superuser review required/);
   assert.equal(view.elements.get('reviewProtection').disabled,true);
+});
+
+test('negotiated SoC preview keeps voltage fallback settings, integer taper and reviewed wire order', () => {
+  for (const schema of ['v1','v2']) {
+    const view = dashboard(), data = settingsSnapshot(schema);
+    Object.assign(data.telemetry.PRMS,{ramp:1, dsoc:1000, csoc:9000, cmax:300, dmax:400, cnam:300, dnam:400});
+    data.profile.features.soc_ramp = true;
+    data.telemetry.SVAL = false;
+    data.updated_at.SVAL = data.updated_at.PRMS;
+    view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+    const el = id => view.elements.get(id);
+    assert.match(el('rampFallback').textContent,/fallback active/);
+    assert.equal(el('groupCSOC').hidden,false);
+    assert.equal(el('limitCSAM').disabled,false);
+    assert.match(el('captionCSAM').textContent,/fallback/i);
+    assert.equal(el('captionLowVoltage').textContent,'Low recovery / fallback (V)');
+    assert.equal(el('limitChart').dataset.maxAmps,'400');
+    assert.ok(el('currentChart').children.some(n => n.textContent === '-400'));
+    for (const [bp,charge,discharge] of [[0,300,0],[501,300,200],[1000,300,400],[9000,300,400],[9501,149,400],[10000,0,400]]) {
+      const result = vm.runInContext('socLimitsAt('+bp+', graphDraft())',view.context);
+      assert.equal(result.charge,charge); assert.equal(result.discharge,discharge);
+    }
+    view.run(data,'adjustLimitHandle("cnam",graphDraft(),295,9100)');
+    assert.equal(el('limitCSOC').value,'91.00');
+    assert.equal(el('limitCNAM').value,'295');
+    const payload = vm.runInContext('protectionDraft(snapshot.telemetry.PRMS).payload', view.context);
+    assert.equal(payload, schema+':0:3150:3400:295:150:400:200'+(schema==='v2'?':-15:50:5:40':'')+':1:1000:9100');
+    view.run(data,'$("limitCNAM").value="149"; editProtectionFields(["cnam"])');
+    assert.equal(el('reviewProtection').disabled,true);
+    assert.match(el('protectionStatus').textContent,/below/);
+    assert.equal(el('limitCSAM').value,'150');
+    view.run(data,'$("limitCNAM").value="295"; $("limitRAMP").value="0"; editProtectionFields(["cnam","ramp"])');
+    assert.equal(el('groupCSOC').hidden,true);
+    assert.equal(el('captionLowVoltage').textContent,'Low taper threshold (V)');
+    assert.match(el('previewTitle').textContent,/Voltage/);
+    assert.equal(el('limitCSOC').value,'91.00');
+    view.run(data,'$("limitCSOC").value="1"; editProtectionFields(["csoc"])');
+    assert.equal(el('groupCSOC').hidden,false);
+    assert.equal(el('reviewProtection').disabled,true);
+  }
+});
+
+test('fractional geometry uses negotiated tenths and preserves device values during edits', () => {
+  const view=dashboard(), data=v1Snapshot();
+  Object.assign(data.profile.features,{precise_capacity:true,pack_config:true});
+  data.command_control.capabilities.push('txn_pc10');
+  Object.assign(data.telemetry,{PCFG:{cell:314.1,series:16,parallel:6,pack:1884.6,known:true}, CAPA:1884.6});
+  data.updated_at.PCFG=data.updated_at.CAPA=new Date().toISOString();
+  view.run(data,'state.auth={authenticated:true,role:"operator"}; render(snapshot)');
+  assert.equal(view.elements.get('readGeometry').dataset.command,'GET+PC10');
+  assert.equal(view.elements.get('cellCapacityInput').value,'314.1');
+  assert.match(view.elements.get('capacityValue').textContent,/1884\.6 Ah/);
+  view.run(data,'$("cellCapacityInput").value="314.15"; state.configEdited.add("cellCapacityInput"); renderPackPreview(snapshot)');
+  assert.equal(vm.runInContext('geometryValid()',view.context),false);
+  assert.match(view.elements.get('geometry-cell').textContent,/Unsent.*314\.1 Ah/);
 });

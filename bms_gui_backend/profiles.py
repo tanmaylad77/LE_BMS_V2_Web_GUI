@@ -28,6 +28,8 @@ class FirmwareProfile:
     can2_auto_recover: bool = False
     can2_diagnostics_supported: bool = False
     can2_last_failure: bool = False
+    soc_ramp: bool = False
+    precise_capacity: bool = False
     direction_supported: bool = False
     pack_config_supported: bool = False
     source_status_supported: bool = False
@@ -37,8 +39,14 @@ class FirmwareProfile:
     current_source: str = "cumulative_nodes"
 
     @property
+    def geometry_reads(self) -> tuple[str, ...]:
+        if self.precise_capacity:
+            return ("PC10",)
+        return ("PCFG",) if self.pack_config_supported else ()
+
+    @property
     def reconcile_keys(self) -> tuple[str, ...]:
-        return (*(("BCAP", "BORD") if self.capture_supported else ()), "CAPA", "PSOC", "RCAP", *(("RTCS",) if self.rtc_supported else ()), *(("SOUR",) if self.source_status_supported else ()), *(("SDIR",) if self.direction_supported else ()), *(("PCFG",) if self.pack_config_supported else ()), *self.operation_reads, *(("PRMS",) if self.protection_profile else ()))
+        return (*(("BCAP", "BORD") if self.capture_supported else ()), "CA10" if self.precise_capacity else "CAPA", "PSOC", "RCAP", *(("RTCS",) if self.rtc_supported else ()), *(("SOUR",) if self.source_status_supported else ()), *(("SDIR",) if self.direction_supported else ()), *self.geometry_reads, *self.operation_reads, *(("PRMS",) if self.protection_profile else ()))
 
     @property
     def operation_reads(self) -> tuple[str, ...]:
@@ -50,7 +58,7 @@ class FirmwareProfile:
             *(("BCAP", "BORD", "BDBG") if self.capture_supported else ()),
             *self.operation_reads,
             *(("PRMS",) if self.protection_profile else ()),
-            *(("PCFG",) if self.pack_config_supported else ()),
+            *self.geometry_reads,
             *(("SDIR",) if self.direction_supported else ()),
         )
 
@@ -78,6 +86,8 @@ class FirmwareProfile:
             return self.can2_diagnostics_supported and command == "GET+C2DG"
         if key == "SDIR":
             return self.direction_supported
+        if key in {"PC10", "CA10"}:
+            return self.precise_capacity and (key == "PC10" or command == "GET+CA10")
         if key == "PCFG":
             return self.pack_config_supported
         if key == "SOUR":
@@ -103,7 +113,7 @@ class FirmwareProfile:
         return {"victron_temperature_default_c": self.victron_temperature_default_c, "experimental": self.experimental, "capture": self.capture_supported, "rtc": self.rtc_supported,
                 "temperature_source": self.temperature_source, "current_source": self.current_source,
                 "protection": self.protection_profile, "legacy_parameter_reads": self.legacy_parameter_reads, "operation": self.operation_supported, "can2_auto_recover": self.can2_auto_recover, "can2_diagnostics": self.can2_diagnostics_supported,
-                "reconcile_keys": list(self.reconcile_keys), "source_status": self.source_status_supported, "direction": self.direction_supported, "pack_config": self.pack_config_supported}
+                "reconcile_keys": list(self.reconcile_keys), "source_status": self.source_status_supported, "direction": self.direction_supported, "soc_ramp": self.soc_ramp, "precise_capacity": self.precise_capacity, "pack_config": self.pack_config_supported}
 
 
 CENTRAL_V2_TELEMETRY_KEYS = (
@@ -188,12 +198,12 @@ def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
     def schema(version):
         return version if "txn_prms" in caps and schemas == {"prms_" + version} else None
     if model == CENTRAL_V2_PROFILE.name:
-        return replace(CENTRAL_V2_PROFILE, protection_profile=schema("v2"), hard_cutoffs_supported="txn_hprm" in caps,
-                       operate_hold_reason={"txn_oper", "operate_hold_reason"}.issubset(caps), operate_readiness={"txn_oper","operate_readiness"}.issubset(caps), operation_supported=bool(schema("v2") and "txn_oper" in caps), source_status_supported="source_status" in caps, direction_supported="txn_sdir" in caps, pack_config_supported="txn_pcfg" in caps)
+        return replace(CENTRAL_V2_PROFILE, protection_profile=schema("v2"), soc_ramp="soc_ramp" in caps, precise_capacity="txn_pc10" in caps, hard_cutoffs_supported="txn_hprm" in caps,
+                       operate_hold_reason={"txn_oper", "operate_hold_reason"}.issubset(caps), operate_readiness={"txn_oper","operate_readiness"}.issubset(caps), operation_supported=bool(schema("v2") and "txn_oper" in caps), source_status_supported="source_status" in caps, direction_supported="txn_sdir" in caps, pack_config_supported=bool({"txn_pcfg", "txn_pc10"} & caps))
     if model == CENTRAL_V1_PROFILE.name and {"source_status", "voltage_bmic", "current_legacy", "temperature_external"}.issubset(caps):
         return replace(
             CENTRAL_V1_PROFILE,
-            protection_profile=schema("v1"), hard_cutoffs_supported="txn_hprm" in caps,
+            protection_profile=schema("v1"), soc_ramp="soc_ramp" in caps, precise_capacity="txn_pc10" in caps, hard_cutoffs_supported="txn_hprm" in caps,
             operation_supported="txn_oper" in caps,
             operate_readiness={"txn_oper","operate_readiness"}.issubset(caps),
             operate_hold_reason={"txn_oper", "operate_hold_reason"}.issubset(caps),
@@ -205,6 +215,6 @@ def negotiated_profile(model: str, caps: set[str]) -> FirmwareProfile | None:
             experimental="experimental" in caps,
             rtc_supported="txn_rtct" in caps and "rtc_unsupported" not in caps,
             direction_supported="txn_sdir" in caps,
-            pack_config_supported="txn_pcfg" in caps,
+            pack_config_supported=bool({"txn_pcfg", "txn_pc10"} & caps),
         )
     return None

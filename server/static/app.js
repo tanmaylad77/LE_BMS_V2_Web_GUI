@@ -156,7 +156,7 @@ async function api(path, options = {}, onOperation) {
 }
 
 const readNames = {
-  CAPA: "capacity", PSOC: "SoC", RCAP: "remaining capacity", PRMS: "protection limits",
+  CA10: "capacity", PC10: "cell configuration", CAPA: "capacity", PSOC: "SoC", RCAP: "remaining capacity", PRMS: "protection limits",
   OPER: "operating permission", PCFG: "cell configuration", SDIR: "shunt direction",
   SOUR: "source status", C2DG: "CAN diagnostics", C2FL: "last CAN2 transmit failure", CDBG: "shunt diagnostics",
   RTCT: "controller time", RTCS: "clock status", BCAP: "capture status",
@@ -176,7 +176,7 @@ function actionDescription(operation) {
     case "CAPA": return "Set capacity";
     case "HPRM":
     case "PRMS": return "Saved protection limits";
-    case "PCFG": return "Saved cell configuration";
+    case "PC10": case "PCFG": return "Saved cell configuration";
     case "SDIR": return "Set shunt direction";
     case "OPER": return value === "1" ? "Enabled operation" : "Disabled operation";
     case "RTCT": return "Set controller time";
@@ -1678,10 +1678,11 @@ function renderShuntPlot(readings, stream) {
   });
   const width = svg.clientWidth || 480;
   const key = JSON.stringify([state.currentHold?.key, stream]);
+  const extent = controllerFeatures().soc_ramp ? 400 : 300;
   const previous = state.currentPlotReceipts;
   const stamps = rows.map(r => r.at);
   const receipt = state.latest?.updated_at?.[stream === "instant" ? "IINS" : "ISHN"];
-  const signature = JSON.stringify([width, key, receipt, rows]);
+  const signature = JSON.stringify([width, key, receipt, extent, rows]);
   if (svg.dataset.signature === signature) return;
   svg.dataset.signature = signature;
   svg.replaceChildren();
@@ -1691,7 +1692,6 @@ function renderShuntPlot(readings, stream) {
   svg.setAttribute("aria-label", name + ". " + rows.map((r, i) => "Shunt " + (i + 1) + ", " + r.status).join(". ") + ".");
   svg.setAttribute("viewBox", `0 0 ${width} 260`);
   const zero = 119, half = 84, left = 38, right = width - 8;
-  const extent = 300;
   const text = (value,x,y,anchor="middle") => svgPart(svg,"text",{x,y,"text-anchor":anchor,"font-size":12},value);
   text("Current (A)",4,16,"start");
   for (const tick of [-1, -.5, 0, .5, 1]) {
@@ -1795,15 +1795,19 @@ const limitFields = {
   dnam: ["Normal discharge current", "A"], dsam: ["Taper discharge current", "A"],
   dstl: ["Lower discharge temperature", "°C"], dsth: ["Upper discharge temperature", "°C"],
   cstl: ["Lower charge temperature", "°C"], csth: ["Upper charge temperature", "°C"],
+  ramp: ["Taper mode", ""], dsoc: ["Discharge taper starts", "%"], csoc: ["Charge taper starts", "%"],
 };
 
-function protectionKeys(profile, hard = false) {
-  return Object.keys(limitFields).filter(key => (hard || !hardCutoffs.includes(key)) && (profile === "v2" || limitFields[key][1] !== "°C"));
+const rampKeys = ["ramp", "dsoc", "csoc"];
+
+function protectionKeys(profile, hard = false, extended = false) {
+  return Object.keys(limitFields).filter(key => (extended || !rampKeys.includes(key)) && (hard || !hardCutoffs.includes(key)) && (profile === "v2" || limitFields[key][1] !== "°C"));
 }
 
 const hardCutoffs = ["clcv", "chcv"];
 
 function displayLimit(key, value) {
+  if (key === "dsoc" || key === "csoc") return (value/100).toFixed(2);
   return (hardCutoffs.includes(key) || limitFields[key][1] === "V") ? (value / 1000).toFixed(3) : String(value);
 }
 
@@ -1856,16 +1860,23 @@ function clearProtection() {
 }
 
 function protectionDraft(actual) {
-  const keys = protectionKeys(actual.profile, canChangeCutoffs());
+  const keys = protectionKeys(actual.profile, canChangeCutoffs(), actual.ramp != null);
   const values = {clcv:actual.clcv, chcv:actual.chcv};
   for (const key of keys) {
     const text = $("limit" + key.toUpperCase()).value;
     const volts = limitFields[key][1] === "V";
+    if (key === "csoc" || key === "dsoc") {
+      if (!/^\d+(\.\d{1,2})?$/.test(text)) return {invalid:[key], error:"Enter SoC to at most two decimal places."};
+      values[key] = Math.round(Number(text)*100);
+      continue;
+    }
     if (!(volts ? /^\d+(\.\d{1,3})?$/ : /^-?\d+$/).test(text))
       return {invalid: [key], error: volts ? "Enter cell voltages to at most three decimal places." : "Enter whole amperes and degrees."};
     values[key] = volts ? Math.round(Number(text) * 1000) : Number(text);
   }
   const v = values;
+  if (actual.ramp != null && (![0,1].includes(v.ramp) || !(0 < v.dsoc && v.dsoc < v.csoc && v.csoc < 10000)))
+    return {invalid:["dsoc","csoc"], error:"Discharge SoC must be below charge SoC, both strictly between 0 and 100%."};
   if (!(2500 <= v.clcv && v.clcv < v.slcv && v.slcv < v.shcv && v.shcv < v.chcv && v.chcv <= 3650))
     return {invalid: ["clcv","slcv","shcv","chcv"], error: "Use increasing cell thresholds within 2.500–3.650 V."};
   if (Math.ceil(v.clcv * 16 / 100) > Math.floor(v.chcv * 16 / 100))
@@ -1883,7 +1894,7 @@ function protectionDraft(actual) {
   const changes = keys.filter(key => values[key] !== actual[key]);
   const hard = changes.some(key => hardCutoffs.includes(key)) || (actual.fault === 1 && canChangeCutoffs());
   return {changes, values, command: hard ? "SET+HPRM=" : "SET+PRMS=",
-    payload: [actual.profile, actual.rev, ...protectionKeys(actual.profile, hard).map(key => values[key])].join(":")};
+    payload: [actual.profile, actual.rev, ...protectionKeys(actual.profile, hard, actual.ramp != null).map(key => values[key])].join(":")};
 }
 
 // Positive integer division matches Central's millivolt/whole-amp voltage policy.
@@ -1904,6 +1915,21 @@ const limitHandles = {
 };
 
 const limitAxes = {minMv:2900, maxMv:3700, maxAmps:300, left:38, right:12, top:44, bottom:40};
+
+function socLimitsAt(bp, p) {
+  return {
+    discharge: Math.floor(p.dnam * Math.min(bp, p.dsoc) / p.dsoc),
+    charge: Math.floor(p.cnam * Math.min(10000-bp, 10000-p.csoc) / (10000-p.csoc)),
+  };
+}
+
+function handleSpec(key, p) {
+  if (p.ramp === 1) {
+    const charge = key === "cnam";
+    return {...limitHandles[key], voltage:charge ? "csoc" : "dsoc"};
+  }
+  return limitHandles[key];
+}
 
 function graphDraft() {
   const snapshot = state.latest, actual = snapshot?.telemetry?.PRMS, editor = state.protection;
@@ -1929,9 +1955,11 @@ function editProtectionFields(keys) {
 }
 
 function adjustLimitHandle(key, p, amps, mv) {
-  const handle = limitHandles[key];
+  const handle = handleSpec(key, p);
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.round(n)));
   const values = {[key]: handle.normal ? clamp(amps, p[handle.other]+1, p[handle.max]) : clamp(amps, 0, p[handle.other]-1)};
+  if (p.ramp === 1 && key === "cnam") values.csoc = clamp(mv, p.dsoc+1, 9999);
+  if (p.ramp === 1 && key === "dnam") values.dsoc = clamp(mv, 1, p.csoc-1);
   if (key === "csam") values.shcv = clamp(mv, p.slcv+1, p.chcv-1);
   if (key === "dsam") values.slcv = clamp(mv, p.clcv+1, p.shcv-1);
   const changed = Object.keys(values).filter(k => values[k] !== p[k]);
@@ -1947,11 +1975,12 @@ function bindLimitGraph() {
     const matrix = svg.getScreenCTM();
     if (!matrix) return null;
     const {width, height} = svg.viewBox.baseVal;
-    return {inverse:matrix.inverse(), width, height, minMv:Number(svg.dataset.minMv) || limitAxes.minMv};
+    return {inverse:matrix.inverse(), width, height, minMv:Number(svg.dataset.minMv ?? limitAxes.minMv), maxMv:Number(svg.dataset.maxMv || limitAxes.maxMv), maxAmps:Number(svg.dataset.maxAmps || limitAxes.maxAmps)};
   };
   const point = (event, area) => {
     const pos = new DOMPoint(event.clientX, event.clientY).matrixTransform(area.inverse);
-    const {maxMv,maxAmps,left,right,top,bottom} = limitAxes;
+    const {left,right,top,bottom} = limitAxes;
+    const {maxMv,maxAmps} = area;
     const minMv = area.minMv;
     return {
       mv: minMv + (pos.x-left)*(maxMv-minMv)/(area.width-left-right),
@@ -1973,17 +2002,17 @@ function bindLimitGraph() {
     const offset = point(event, area);
     event.preventDefault();
     target.focus();
-    const voltage = limitHandles[key].voltage;
+    const voltage = handleSpec(key,p).voltage;
     // Unsent readbacks can wrap and resize the chart. Keep the gesture's scale
     // fixed so that reflow cannot change its amperes/millivolts mid-drag.
-    drag = {id:event.pointerId, key, area, editor:state.protection, baseline:protectionBaseline(state.latest.telemetry.PRMS),
+    drag = {id:event.pointerId, key, area, mode:p.ramp, editor:state.protection, baseline:protectionBaseline(state.latest.telemetry.PRMS),
       amps:p[key]-offset.amps, mv:voltage ? p[voltage]-offset.mv : 0};
     svg.setPointerCapture(event.pointerId);
   });
   const move = event => {
     if (!drag || drag.id !== event.pointerId) return;
     const p = graphDraft();
-    if (!p || state.protection !== drag.editor || protectionBaseline(state.latest.telemetry.PRMS) !== drag.baseline) { stop(); return; }
+    if (!p || p.ramp !== drag.mode || state.protection !== drag.editor || protectionBaseline(state.latest.telemetry.PRMS) !== drag.baseline) { stop(); return; }
     const pos = point(event, drag.area);
     if (pos && Number.isFinite(pos.amps) && Number.isFinite(pos.mv))
       adjustLimitHandle(drag.key, p, pos.amps+drag.amps, pos.mv+drag.mv);
@@ -1997,7 +2026,7 @@ function bindLimitGraph() {
     const key = event.target.closest("[data-limit-handle]")?.dataset.limitHandle;
     const p = graphDraft();
     if (!key || !p || drag) return;
-    const step = event.shiftKey ? 10 : 1, voltage = limitHandles[key].voltage;
+    const step = event.shiftKey ? 10 : 1, voltage = handleSpec(key,p).voltage;
     let amps = p[key], mv = p[voltage];
     if (event.key === "ArrowUp") amps += step;
     else if (event.key === "ArrowDown") amps -= step;
@@ -2021,25 +2050,27 @@ function renderLimitPreview(params, invalidDraft = false, editable = false, appl
   svg.replaceChildren();
   $("curveZones").hidden = !params;
   $("limitChartStatus").textContent = invalidDraft ? "Enter valid limits to preview." : "";
-  if (!params) { svg.removeAttribute("aria-label"); return; }
-  const p = params;
+  if (!params) { svg.removeAttribute("aria-label"); $("previewTitle").textContent = "Current limits"; return; }
+  const p = params, soc = p.ramp === 1;
+  $("previewTitle").textContent = soc ? "SoC-only current limits" : "Voltage-only current limits";
   const range = (low, high) => (low/1000).toFixed(3) + "–" + (high/1000).toFixed(3) + " V";
-  $("dischargeZone").textContent = range(p.clcv, p.slcv);
-  $("normalZone").textContent = range(p.slcv, p.shcv);
-  $("chargeZone").textContent = range(p.shcv, p.chcv);
+  $("dischargeZone").textContent = soc ? `0–${p.dsoc/100}%` : range(p.clcv, p.slcv);
+  $("normalZone").textContent = soc ? `${p.dsoc/100}–${p.csoc/100}%` : range(p.slcv, p.shcv);
+  $("chargeZone").textContent = soc ? `${p.csoc/100}–100%` : range(p.shcv, p.chcv);
   const cutoffText = value => `Low ${(value.clcv/1000).toFixed(3)} V · High ${(value.chcv/1000).toFixed(3)} V`;
   const draftCutoffs = p.clcv !== applied.clcv || p.chcv !== applied.chcv;
   $("cutoffValues").textContent = draftCutoffs ? "Applied: " + cutoffText(applied) + " · Draft: " + cutoffText(p) : cutoffText(applied);
-  const {maxAmps:max, maxMv, left, top} = limitAxes;
-  const minMv = Math.min(limitAxes.minMv, Math.floor(Math.min(applied.clcv, p.clcv)/100)*100);
-  svg.dataset.minMv = String(minMv);
+  const {left, top} = limitAxes;
+  const max = p.dmax === 400 ? 400 : limitAxes.maxAmps, maxMv = soc ? 10000 : limitAxes.maxMv;
+  const minMv = soc ? 0 : Math.min(limitAxes.minMv, Math.floor(Math.min(applied.clcv, p.clcv)/100)*100);
+  Object.assign(svg.dataset, {minMv:String(minMv), maxMv:String(maxMv), maxAmps:String(max)});
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
   const right = width - limitAxes.right, bottom = height - limitAxes.bottom;
   const x = mv => left + (mv - minMv) / (maxMv - minMv) * (right-left);
   const y = amps => bottom - Math.max(0, Math.min(max, amps)) / max * (bottom-top);
   const label = (value, x, y, anchor = "middle") => svgPart(svg, "text", {x, y, "text-anchor":anchor, "font-size":12}, value);
   const line = (x1, y1, x2, y2, cls) => svgPart(svg, "line", {x1,y1,x2,y2,class:cls});
-  svg.setAttribute("aria-label", `Voltage-only draft limits. Discharge tapers below ${p.slcv/1000} V from ${p.dsam} A to zero at ${p.clcv/1000} V. Charge tapers above ${p.shcv/1000} V from ${p.csam} A to zero at ${p.chcv/1000} V. Normal limits: ${p.cnam} A charge, ${p.dnam} A discharge.`);
+  svg.setAttribute("aria-label", soc ? `SoC limits, normal discharge at ${p.dsoc/100}% and charge at ${p.csoc/100}%.` : `Voltage-only draft limits. Discharge tapers below ${p.slcv/1000} V from ${p.dsam} A to zero at ${p.clcv/1000} V. Charge tapers above ${p.shcv/1000} V from ${p.csam} A to zero at ${p.chcv/1000} V. Normal limits: ${p.cnam} A charge, ${p.dnam} A discharge.`);
   const legendX = [left, left + (right - left)/2];
   for (const [i, name] of ["Charge", "Discharge"].entries()) {
     const start = legendX[i];
@@ -2052,43 +2083,45 @@ function renderLimitPreview(params, invalidDraft = false, editable = false, appl
   svgPart(tile("dischargeHatch"), "path", {d:"M-1,1 L1,-1 M0,6 L6,0 M5,7 L7,5", fill:"none", class:"discharge-hatch"});
   svgPart(tile("chargeDots"), "circle", {cx:3, cy:3, r:1.2, class:"charge-dot"});
   for (const [low, high, paint] of [
-    [p.clcv, p.slcv, {fill:"url(#dischargeHatch) var(--limit-zone-fallback)"}],
-    [p.slcv, p.shcv, {class:"normal-zone"}],
-    [p.shcv, p.chcv, {fill:"url(#chargeDots) var(--limit-zone-fallback)"}],
+    [soc ? 0 : p.clcv, soc ? p.dsoc : p.slcv, {fill:"url(#dischargeHatch) var(--limit-zone-fallback)"}],
+    [soc ? p.dsoc : p.slcv, soc ? p.csoc : p.shcv, {class:"normal-zone"}],
+    [soc ? p.csoc : p.shcv, soc ? 10000 : p.chcv, {fill:"url(#chargeDots) var(--limit-zone-fallback)"}],
   ]) {
     const from = Math.max(low, minMv), to = Math.min(high, maxMv);
     if (from < to) svgPart(svg, "rect", {x:x(from), y:top, width:x(to)-x(from), height:bottom-top, ...paint});
   }
-  for (const at of [0, 100, 200, max]) {
+  for (let at = 0; at <= max; at += 100) {
     line(left, y(at), right, y(at), "grid-line");
     label(String(at), left-6, y(at)+4, "end");
   }
+  const limitsAt = soc ? socLimitsAt : voltageLimitsAt;
   for (const key of ["charge", "discharge"]) {
-    let prev = voltageLimitsAt(minMv, p)[key];
+    let prev = limitsAt(minMv, p)[key];
     let path = `M${left},${y(prev)}`;
     for (let mv = minMv+1; mv <= maxMv; mv++) {
-      const amps = voltageLimitsAt(mv, p)[key];
+      const amps = limitsAt(mv, p)[key];
       if (amps !== prev) { path += `H${x(mv).toFixed(2)}V${y(amps).toFixed(2)}`; prev = amps; }
     }
     svgPart(svg, "path", {d:path+"H"+right, class:"limit-line "+key+"-line"});
   }
-  for (const key of hardCutoffs) {
+  for (const key of soc ? [] : hardCutoffs) {
     if (p[key] !== applied[key]) line(x(p[key]), top, x(p[key]), bottom, "hard-cutoff-line draft-cutoff");
   }
-  for (const cutoff of [applied.clcv, applied.chcv]) {
+  for (const cutoff of soc ? [] : [applied.clcv, applied.chcv]) {
     if (cutoff >= minMv && cutoff <= maxMv) line(x(cutoff), top, x(cutoff), bottom, "hard-cutoff-line");
   }
-  for (let mv = minMv; mv <= maxMv; mv += 100) {
+  for (let mv = minMv; mv <= maxMv; mv += soc ? 2000 : 100) {
     line(x(mv), bottom, x(mv), bottom+5, "grid-line");
-    if (minMv >= 2900 || width >= 360 || mv === minMv || (mv-minMv >= 200 && (maxMv-mv)%200 === 0))
-      label((mv/1000).toFixed(1), x(mv), bottom+17);
+    if (soc || minMv >= 2900 || width >= 360 || mv === minMv || (mv-minMv >= 200 && (maxMv-mv)%200 === 0))
+      label(soc ? String(mv/100) : (mv/1000).toFixed(1), x(mv), bottom+17);
   }
-  label("Cell voltage (V)", (left+right)/2, height-4);
+  label(soc ? "State of charge (%)" : "Cell voltage (V)", (left+right)/2, height-4);
   if (!editable) return;
-  for (const [key, handle] of Object.entries(limitHandles)) {
+  for (const key of soc ? ["cnam","dnam"] : Object.keys(limitHandles)) {
+    const handle = handleSpec(key,p);
     const mv = handle.voltage ? p[handle.voltage] : key === "cnam" ? (minMv+p.clcv)/2 : (p.chcv+maxMv)/2;
     const charge = key.startsWith("c");
-    const description = handle.label + " · " + p[key] + " A" + (handle.voltage ? " at " + (mv/1000).toFixed(3) + " V" : "");
+    const description = handle.label + " · " + p[key] + " A" + (handle.voltage ? " at " + (soc ? (mv/100).toFixed(2) + "%" : (mv/1000).toFixed(3) + " V") : "");
     const control = svgPart(svg, "g", {"data-limit-handle":key, tabindex:0, role:"slider",
       class:"limit-handle " + (charge ? "charge-handle" : "discharge-handle"),
       transform:`translate(${x(mv)} ${y(p[key])})`, "aria-label":handle.label, "aria-valuetext":description,
@@ -2103,7 +2136,7 @@ function renderLimitPreview(params, invalidDraft = false, editable = false, appl
 }
 
 function protectionBaseline(actual) {
-  return actual ? [actual.profile, actual.rev, actual.fault, ...protectionKeys(actual.profile, true).map(key => actual[key])].join(":") : null;
+  return actual ? [actual.profile, actual.rev, actual.fault, ...protectionKeys(actual.profile, true, actual.ramp != null).map(key => actual[key])].join(":") : null;
 }
 
 function protectionReceipt(snapshot, key, maxAge = 60000) {
@@ -2121,7 +2154,7 @@ function renderProtection(snapshot) {
   const schema = features.protection || (legacy.length ? (features.temperature_source === "b_nodes" ? "v2" : "v1") : null);
   const verified = snapshot.connection?.verified === true && snapshot.connection.connected && !snapshot.connection.disconnecting;
   const identity = JSON.stringify([state.sessionEpoch, snapshot.connection?.last_connected_at,
-    snapshot.command_control?.generation, snapshot.command_control?.controller_context, snapshot.connection?.controller_uid, snapshot.profile?.name, schema, !!features.protection, !!canChangeCutoffs(snapshot), verified]);
+    snapshot.command_control?.generation, snapshot.command_control?.controller_context, snapshot.connection?.controller_uid, snapshot.profile?.name, schema, !!features.protection, !!features.soc_ramp, !!canChangeCutoffs(snapshot), verified]);
   if (state.protection?.identity !== identity) {
     clearProtection();
     state.protection.identity = identity;
@@ -2144,10 +2177,24 @@ function renderProtection(snapshot) {
   for (const key of Object.keys(limitFields)) {
     const input = $("limit" + key.toUpperCase());
     if (hardCutoffs.includes(key)) input.readOnly = !canChangeCutoffs(snapshot);
-    input.disabled = !input.readOnly && (!canEdit || !protectionKeys(schema, true).includes(key));
+    input.disabled = !input.readOnly && (!canEdit || !protectionKeys(schema, true, actual?.ramp != null).includes(key));
     if (!editor.edited.has(key)) input.value = Number.isInteger(actual?.[key]) ? displayLimit(key, actual[key]) : "";
   }
+  const extended = features.soc_ramp && actual?.ramp != null;
+  const socMode = extended && $("limitRAMP").value === "1";
+  for (const side of ["Low", "High"]) $("caption"+side+"Voltage").textContent = side + (socMode ? " recovery / fallback (V)" : " taper threshold (V)");
+  $("rampSettings").hidden = $("rampSettings").disabled = !extended;
   const draft = atomic && actual ? protectionDraft(actual) : {};
+  const showThresholds = socMode || (extended && draft.invalid?.some(key => ["dsoc","csoc"].includes(key)));
+  for (const key of ["CSOC","DSOC"]) {
+    $("group"+key).hidden = !showThresholds;
+    $("limit"+key).disabled = !showThresholds || !canEdit;
+    $("caption"+key[0]+"SAM").textContent = socMode ? "Voltage fallback taper (A)" : "Taper limit (A)";
+  }
+  const trustCurrent = protectionReceipt(snapshot, "SVAL", 6000).current;
+  $("rampFallback").textContent = actual?.ramp === 1 && protectionReceipt(snapshot, "PRMS", 6000).current && trustCurrent && snapshot.telemetry.SVAL === false
+    ? "Voltage fallback active · SoC untrusted"
+    : socMode || actual?.ramp === 1 ? "Untrusted SoC uses voltage taper." : "";
   const receipt = protectionReceipt(snapshot, "PRMS");
   if (editor.confirmedRevision != null && (!actual || actual.rev < editor.confirmedRevision)) {
     receipt.current = false;
@@ -2157,7 +2204,7 @@ function renderProtection(snapshot) {
   const lastRead = atomic ? actual && receipt : legacy.map(key => protectionReceipt(snapshot, key))
     .filter(read => Number.isFinite(read.at)).sort((a, b) => b.at - a.at)[0];
   $("protectionReceipt").textContent = "Last Synced: " + (lastRead?.at ? shortTimestamp(lastRead.at) + (lastRead.current ? "" : " · " + lastRead.label) : "Unavailable");
-  for (const key of [...hardCutoffs, ...protectionKeys(schema)]) {
+  for (const key of [...hardCutoffs, ...protectionKeys(schema, false, extended)]) {
     const id = key.toUpperCase();
     const input = $("limit" + id), note = $("device" + id);
     const value = actual?.[key];
@@ -2180,7 +2227,7 @@ function renderProtection(snapshot) {
     note.toggleAttribute("data-match", read.current && Number.isInteger(value) &&
       entered === Number(displayLimit(key, value)) && !unsent && !editor.busy &&
       !actual?.fault && snapshot.telemetry?.SOUR?.settings_fault !== true && snapshot.derived?.integration?.settings_fault !== true && !snapshot.command_control?.writes_paused);
-    const device = Number.isInteger(value) ? displayLimit(key, value) + " " + (cutoff ? "V" : limitFields[key][1]) : "Unavailable";
+    const device = Number.isInteger(value) ? (key === "ramp" ? (value ? "State of charge" : "Cell voltage") : displayLimit(key, value)) + " " + (cutoff ? "V" : limitFields[key][1]) : "Unavailable";
     const label = invalid ? "Invalid edit" : unresolved ? "Unverified edit" : confirmedDraft ? "Review current value" : different ? "Unsent" : "";
     note.textContent = [label, "Currently: " + (read.at ? device : "Unavailable"), !read.current && read.at ? read.label : ""].filter(Boolean).join(" · ");
   }
@@ -2262,8 +2309,8 @@ async function protectionAction(action) {
     }
     if (action === "save") {
       const saved = op.verified_settings;
-      verifiedSet = saved?.profile === previous.profile && saved.rev === expectedRevision && saved.fault === 0 &&
-        protectionKeys(saved.profile, true).every(key => saved[key] === reviewed.values[key]);
+      verifiedSet = saved?.profile === previous.profile && saved.rev === expectedRevision && saved.fault === 0 && (saved.ramp != null) === (previous.ramp != null) &&
+        protectionKeys(saved.profile, true, saved.ramp != null).every(key => saved[key] === reviewed.values[key]);
       if (!verifiedSet) throw new Error("Protection write unverified. Read device settings and review.");
       editor.confirmedRevision = saved.rev;
       $("protectionResult").textContent = lastAction(op, "Set protection limits confirmed · revision " + saved.rev);
@@ -2302,7 +2349,8 @@ async function protectionAction(action) {
       }
       for (const key of draft.changes) {
         const item = document.createElement("li");
-        item.textContent = `${limitFields[key][0]} · ${displayLimit(key, actual[key])} → ${displayLimit(key, draft.values[key])} ${limitFields[key][1]}`;
+        const format = value => key === "ramp" ? (value ? "State of charge" : "Cell voltage") : displayLimit(key, value);
+        item.textContent = `${limitFields[key][0]} · ${format(actual[key])} → ${format(draft.values[key])} ${limitFields[key][1]}`;
         $("protectionChanges").appendChild(item);
       }
     }
@@ -2348,13 +2396,16 @@ function renderPackSettings(snapshot) {
     state.packChecks = {}; state.socConfirmedAt = null;
     for (const id of ["cellCapacityInput", "parallelInput", "capacityInput", "shuntDirection", "socInput"]) $(id).value = "";
   }
+  $("cellCapacityInput").step = features.precise_capacity ? ".1" : "1";
+  $("readGeometry").dataset.command = features.precise_capacity ? "GET+PC10" : "GET+PCFG";
+  $("readLegacyCapacity").dataset.command = features.precise_capacity ? "GET+CA10" : "GET+CAPA";
   const config = protectionReceipt(snapshot, "PCFG").at ? snapshot.telemetry?.PCFG : null;
   $("capacityInput").max = String(maxPackAh(snapshot));
   $("capacityForm").hidden = features.pack_config === true && config?.known === true;
   $("readGeometry").hidden = !features.pack_config;
   $("readLegacyCapacity").hidden = !!features.pack_config;
   for (const [key, id] of geometryFields) {
-    if (!state.configEdited.has(id)) $(id).value = config?.known && Number.isInteger(config[key]) ? String(config[key]) : key === "series" ? "16" : "";
+    if (!state.configEdited.has(id)) $(id).value = config?.known && Number.isFinite(config[key]) ? String(config[key]) : key === "series" ? "16" : "";
   }
   renderPackPreview(snapshot);
 }
@@ -2362,12 +2413,12 @@ function renderPackSettings(snapshot) {
 function maxPackAh(snapshot = state.latest) {
   const connection = snapshot?.connection;
   return connection?.connected && connection.verified && !connection.disconnecting &&
-    snapshot.command_control?.verified === true && snapshot.command_control.capabilities?.includes("pack_capacity_10000") ? 10000 : 2000;
+    snapshot.command_control?.verified === true && snapshot.command_control.capabilities?.some(cap => ["pack_capacity_10000","txn_pc10"].includes(cap)) ? 10000 : 2000;
 }
 
 function geometryValid() {
   const cell = Number($("cellCapacityInput").value), parallel = Number($("parallelInput").value);
-  return Number.isInteger(cell) && cell >= 1 && cell <= 2000 && Number.isInteger(parallel) && parallel >= 1 && parallel <= 24 && cell * parallel <= maxPackAh();
+  return Number.isInteger(cell * (controllerFeatures().precise_capacity ? 10 : 1)) && cell >= 1 && cell <= 2000 && Number.isInteger(parallel) && parallel >= 1 && parallel <= 24 && cell * parallel <= maxPackAh();
 }
 
 const geometryFields = [["cell", "cellCapacityInput"], ["series", "seriesInput"], ["parallel", "parallelInput"]];
@@ -2380,7 +2431,7 @@ function renderPackPreview(snapshot = state.latest) {
   let geometryDirty = false;
   for (const [key, id] of geometryFields) {
     const note = $("geometry-" + key), input = $(id);
-    const known = config?.known === true && Number.isInteger(config[key]) && Number.isFinite(read.at);
+    const known = config?.known === true && Number.isFinite(config[key]) && Number.isFinite(read.at);
     const edited = state.configEdited.has(id);
     const equal = known && input.value !== "" && Number(input.value) === config[key];
     const dirty = edited && (!equal || !valid);
@@ -2398,7 +2449,7 @@ function renderPackPreview(snapshot = state.latest) {
 
   const capaRead = protectionReceipt(snapshot, "CAPA");
   const capa = snapshot.telemetry?.CAPA;
-  const validAh = ah => Number.isInteger(ah) && ah >= 1 && ah <= maxPackAh(snapshot);
+  const validAh = ah => Number.isFinite(ah) && Number.isInteger(ah*(controllerFeatures(snapshot).precise_capacity ? 10 : 1)) && ah >= 1 && ah <= maxPackAh(snapshot);
   const fromConfig = controllerFeatures(snapshot).pack_config && read.at && validAh(config?.pack) &&
     (!capaRead.at || !validAh(capa) || read.at > capaRead.at);
   const ah = fromConfig ? config.pack : capa;
@@ -2465,7 +2516,8 @@ async function sendPackCommand(command, readback) {
   const epoch = state.sessionEpoch;
   const controller = state.configDraftKey;
   const sequence = ++state.settingsRequest;
-  const key = readback.slice(4);
+  const wireKey = readback.slice(4);
+  const key = wireKey === "PC10" ? "PCFG" : wireKey === "CA10" ? "CAPA" : wireKey;
   const check = ["SDIR", "PCFG", "CAPA"].includes(key);
   const previousCheck = state.packChecks[key];
   const pendingLabel = command === "SET+OPER=1" ? "Enabling…" : command === "SET+OPER=0" ? "Disabling…" : null;
@@ -2492,14 +2544,16 @@ async function sendPackCommand(command, readback) {
       render(snapshot);
       if (check && controller === state.configDraftKey) {
         const value = state.latest?.telemetry?.[key];
-        const reported = key === "PCFG" ? (value?.known ? `${value.cell}:${value.series}:${value.parallel}` : null) : value;
+        const scale = wireKey === "PC10" || wireKey === "CA10" ? 10 : 1;
+        const reported = key === "PCFG" ? (value?.known ? `${Math.round(value.cell*scale)}:${value.series}:${value.parallel}` : null) : value;
+        const writeKey = wireKey === "CA10" ? "CAPA" : wireKey;
         const expectedReply = key === "PCFG" && value?.known
-          ? `OK+PCFG=cell=${value.cell},series=${value.series},parallel=${value.parallel},pack=${value.pack},known=1`
-          : `OK+${key}=${value}`;
+          ? `OK+${wireKey}=cell=${Math.round(value.cell*scale)},series=${value.series},parallel=${value.parallel},pack=${Math.round(value.pack*scale)},known=1`
+          : `OK+${wireKey}=${Math.round(value*scale)}`;
         if (result.operation.command !== command || result.operation.status !== "confirmed" ||
             read.operation?.command !== readback || read.operation?.status !== "confirmed" ||
             read.operation.reply !== expectedReply ||
-            !protectionReceipt(state.latest, key).current || command !== `SET+${key}=${reported}`) {
+            !protectionReceipt(state.latest, key).current || command !== `SET+${writeKey}=${reported}`) {
           throw new Error("Controller readback did not confirm the requested " + readNames[key] + ".");
         }
         delete state.packChecks[key];
@@ -2555,8 +2609,9 @@ async function sendCurrentCommand(command, fromSettings = true) {
       delete state.packChecks.PSOC;
       if (state.latest) renderPackPreview();
     }
-    const key = command.slice(4);
-    const reviewRead = command === "GET+PCFG" || (state.packChecks[key] && ["GET+CAPA", "GET+SDIR", "GET+PSOC"].includes(command));
+    const wireKey = command.slice(4);
+    const key = wireKey === "PC10" ? "PCFG" : wireKey === "CA10" ? "CAPA" : wireKey;
+    const reviewRead = key === "PCFG" || (state.packChecks[key] && ["GET+CAPA", "GET+CA10", "GET+SDIR", "GET+PSOC"].includes(command));
     if (reviewRead && result.operation.command === command && result.operation.status === "confirmed") {
       const snapshot = await api("/api/state");
       if (epoch !== state.sessionEpoch || controller !== state.configDraftKey) return;
@@ -2711,7 +2766,10 @@ async function boot() {
   $("geometryForm").addEventListener("submit", event => {
     event.preventDefault();
     if ($("applyGeometry").disabled || !geometryValid()) return;
-    sendPackCommand(`SET+PCFG=${$("cellCapacityInput").value}:16:${$("parallelInput").value}`, "GET+PCFG");
+    const precise = controllerFeatures().precise_capacity;
+    const key = precise ? "PC10" : "PCFG";
+    const cell = Math.round(Number($("cellCapacityInput").value)*(precise ? 10 : 1));
+    sendPackCommand(`SET+${key}=${cell}:16:${Number($("parallelInput").value)}`, "GET+" + key);
   });
   $("directionForm").addEventListener("submit", event => {
     event.preventDefault();
@@ -2722,7 +2780,7 @@ async function boot() {
   $("capacityInput").addEventListener("input", () => { state.configEdited.add("capacityInput"); renderPackPreview(); });
   $("capacityForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    sendPackCommand(`SET+CAPA=${$("capacityInput").value}`, "GET+CAPA");
+    sendPackCommand(`SET+CAPA=${$("capacityInput").value}`, controllerFeatures().precise_capacity ? "GET+CA10" : "GET+CAPA");
   });
   $("socForm").addEventListener("submit", (event) => {
     event.preventDefault();

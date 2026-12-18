@@ -18,9 +18,15 @@ These fields correspond to the original desktop parameter editor. The GUI reads 
 
 Keep interface copy concise and operator-facing. Label controls and report outcomes directly. Explain actionable errors and immediate consequences of an action in the interface. Keep tutorials, policy background and engineering notes in the guide.
 
+## Choosing a taper mode
+
+Controllers advertising `soc_ramp` support up to 300 A charge and 400 A discharge. Changing firmware preserves the saved limits. Factory defaults remain 200 A and 250 A. Select **Cell voltage** for voltage taper or **State of charge** for SoC taper. The SoC preview shows 0–100% horizontally. Its two dots set a normal current vertically and a threshold horizontally in 0.01% steps. The discharge threshold must be above 0% and below the charge threshold, which must be below 100%.
+
+At the default 10% and 90% thresholds, discharge tapers from normal at 10% to zero at 0%, and charge tapers from normal at 90% to zero at 100%. Each direction rounds down to whole amperes. If Central reports untrusted SoC it uses the stored voltage taper currents. Those currents remain editable in SoC mode and each must stay below its normal current. Both modes retain the hard voltage cutoffs, latch recovery, temperature checks and operating permission. Changes take effect through the existing review and verified Set workflow.
+
 ## Voltage-only preview
 
-The plot beside **Protection limits** updates as you edit. Its vertical axis stays at 0–300 A as limits change. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. The voltage axis normally spans 2.9–3.7 V. It extends down to include a lower applied or proposed cutoff. Red vertical lines mark the firmware’s reported low and high hard cutoffs within that range. A proposed hard cutoff adds a dashed marker. The legend shows applied and draft values separately. A dashed curve and diagonal hatching identify discharge. A solid curve and dotted taper region identify charge. The normal band has a plain fill. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
+The plot beside **Protection limits** updates as you edit. The vertical scale is 0–400 A on dual-mode firmware and 0–300 A on earlier firmware. It shows permitted-direction current against per-cell voltage, with the discharge taper below the normal band and the charge taper above it. The voltage axis normally spans 2.9–3.7 V. It extends down to include a lower applied or proposed cutoff. Red vertical lines mark the firmware’s reported low and high hard cutoffs within that range. A proposed hard cutoff adds a dashed marker. The legend shows applied and draft values separately. A dashed curve and diagonal hatching identify discharge. A solid curve and dotted taper region identify charge. The normal band has a plain fill. Charge uses the highest cell and discharge uses the lowest. Each taper follows Central’s integer-millivolt and whole-amp calculation, including the step to normal current at recovery. After a cutoff the affected direction stays inhibited until recovery. Actual operating limits also depend on firmware gates and temperature where measured.
 
 On a verified, editable controller, drag a normal-current dot vertically to change
 amperes. A taper dot adjusts its recovery voltage horizontally and its taper current
@@ -31,7 +37,7 @@ Hard cutoffs can be edited only through the numeric fields. **Discard edits** re
 
 Invalid or incomplete proposals clear the curves. Editing the preview sends no command. A source comparison against Central’s compiled voltage policy covered 23,436 direction/voltage comparisons across 18 parameter sets, including adjacent thresholds and zero taper current.
 
-Under **Pack Capacity Setting**, each geometry input has its own BMS readback.
+Under **Pack Capacity Setting**, each geometry input has its own BMS readback. Firmware advertising `txn_pc10` accepts tenths of an Ah. For example, 314.1 Ah × 6P is 1,884.6 Ah. The transaction carries 3141:16:6 and its verified pack readback carries 18846 tenths of an Ah. The dashboard displays Ah throughout. Older firmware uses whole-Ah inputs.
 New geometry accepts 16 series, 1–24 parallel and 1–2,000 Ah per cell. The
 total is cell Ah × parallel. A verified controller advertising
 `pack_capacity_10000` accepts up to 10,000 Ah, including 314 Ah × 24 = 7,536 Ah.

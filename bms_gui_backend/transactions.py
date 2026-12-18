@@ -2,7 +2,7 @@
 import re
 from .profiles import negotiated_profile
 
-WRITE_CAPS = {'RTCT': 'txn_rtct', 'CAPA': 'txn_capa', 'PSOC': 'txn_psoc', 'SDIR': 'txn_sdir', 'PCFG': 'txn_pcfg', 'OPER': 'txn_oper', 'PRMS': 'txn_prms', 'HPRM': 'txn_hprm'}
+WRITE_CAPS = {'RTCT': 'txn_rtct', 'CAPA': 'txn_capa', 'PSOC': 'txn_psoc', 'SDIR': 'txn_sdir', 'PC10': 'txn_pc10', 'PCFG': 'txn_pcfg', 'OPER': 'txn_oper', 'PRMS': 'txn_prms', 'HPRM': 'txn_hprm'}
 
 
 def fields(line, prefix, names):
@@ -51,9 +51,9 @@ def parse_ack(line, transaction):
         if scopes == ('rejected', 'unchanged', 'na', 'na') and data['reason'] in rejections:
             return data
         return None
-    expected = int(requested.split(':')[0]) * int(requested.split(':')[2]) if transaction['key'] == 'PCFG' else int(requested)
-    ram_failure = data['key'] in {'CAPA', 'PSOC', 'SDIR', 'PCFG'} and data['status'] == 'uncertain' and data['ram'] == 'unverified' and data['rtc'] == 'na' and data['nvs'] == 'na' and data['reason'] == 'ram_readback_failed'
-    rejected_geometry = data['key'] == 'PCFG' and data['status'] == 'rejected' and data['ram'] in {'unchanged','na'} and data['rtc'] == 'na' and data['nvs'] == 'na' and data['value'] == '0'
+    expected = int(requested.split(':')[0]) * int(requested.split(':')[2]) if transaction['key'] in {'PCFG', 'PC10'} else int(requested)
+    ram_failure = data['key'] in {'CAPA', 'PSOC', 'SDIR', 'PCFG', 'PC10'} and data['status'] == 'uncertain' and data['ram'] == 'unverified' and data['rtc'] == 'na' and data['nvs'] == 'na' and data['reason'] == 'ram_readback_failed'
+    rejected_geometry = data['key'] in {'PCFG', 'PC10'} and data['status'] == 'rejected' and data['ram'] in {'unchanged','na'} and data['rtc'] == 'na' and data['nvs'] == 'na' and data['value'] == '0'
     if not re.fullmatch('[0-9]{1,10}', data['value']) or int(data['value']) > 0xffffffff or not (ram_failure or rejected_geometry) and int(data['value']) not in ({expected, expected + 1} if data['key'] == 'RTCT' and data['status'] == 'applied' else {expected}):
         return None
     if data['status'] not in {'applied', 'partial', 'rejected', 'uncertain'} or data['ram'] not in {'verified', 'unverified', 'unchanged', 'na'} or data['rtc'] not in {'verified', 'unverified', 'na'} or data['nvs'] not in {'verified', 'unverified', 'na'} or not re.fullmatch('[a-zA-Z0-9_.|-]{1,96}', data['reason']):

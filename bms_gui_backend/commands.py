@@ -20,17 +20,17 @@ class SerialCommand:
     text: str
 
     def wire_text(self) -> bytes:
-        if self.text.startswith(("SET+OPER=", "SET+PRMS=", "SET+HPRM=")):
+        if self.text.startswith(("SET+PC10=", "SET+OPER=", "SET+PRMS=", "SET+HPRM=")):
             raise CommandError("This write requires a correlated transaction.")
         return f"{self.text}\r\n".encode("utf-8")
 
 
-def normalize_command(text: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> SerialCommand:
+def normalize_command(text: str, *, max_pack_ah: int = LEGACY_PACK_AH, modern_limits=False) -> SerialCommand:
     key = text.strip().upper().partition('=')[0]
     if key in {"SET+PRMS", "SET+HPRM"}:
         payload = text.partition('=')[2]
         try:
-            parse_payload(payload, hard=key == "SET+HPRM")
+            parse_payload(payload, hard=key == "SET+HPRM", modern_limits=modern_limits)
         except ValueError as exc:
             raise CommandError(str(exc)) from exc
         return SerialCommand(key + "=" + payload)
@@ -40,7 +40,7 @@ def normalize_command(text: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> Serial
 
     if command.startswith("GET+") and command[4:] in LEGACY_KEYS + LEGACY_TEMP_KEYS:
         return SerialCommand(command)
-    if command in {"GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG", "GET+C2FL", "GET+PRMS"}:
+    if command in {"GET+CA10", "GET+PC10", "GET+SDIR", "GET+PCFG", "GET+OPER", "GET+C2DG", "GET+C2FL", "GET+PRMS"}:
         return SerialCommand(command)
     if re.fullmatch(r"SET\+(?:SDIR|OPER)=[01]", command):
         return SerialCommand(command)
@@ -50,6 +50,12 @@ def normalize_command(text: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> Serial
         if not 1 <= cell <= 2000 or not 1 <= parallel <= 24 or cell * parallel > max_pack_ah:
             raise CommandError(f"Pack geometry requires cell 1..2000 Ah, 16 series, 1..24 parallel and pack capacity <={max_pack_ah} Ah.")
         return SerialCommand(f"SET+PCFG={cell}:16:{parallel}")
+    geometry10 = re.fullmatch(r"SET\+PC10=([1-9][0-9]{0,4}):16:([1-9][0-9]?)", command)
+    if geometry10:
+        cell, parallel = map(int, geometry10.groups())
+        if not 10 <= cell <= 20000 or parallel > 24 or cell * parallel > 100000:
+            raise CommandError("Invalid pack geometry in tenths of an ampere-hour.")
+        return SerialCommand(command)
     rtc = re.fullmatch(r"SET\+RTCT=([0-9]{1,10})", command)
     if rtc:
         epoch = int(rtc.group(1))

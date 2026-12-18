@@ -66,6 +66,7 @@ def integration_snapshot(state, now=None):
         'current':{'value_a':values.get('IPCK') if current_valid else None,'quality':'fresh' if current_valid else 'unavailable','valid_until':current_until},
         'power':{'value_w':watts, 'quality':'fresh' if watts is not None else 'unavailable',
                  'valid_until':min(current_until, voltage_until) if watts is not None else None},
+        'capacity_ah':values.get('CAPA') if recent('CAPA', 60) and number(values.get('CAPA')) else None,
         'channels':channels,
         'soc':{'value_percent':values.get('PSOC') if soc_valid else None,'trusted':trusted,'valid_until':deadline([('PSOC',6)] + ([('SVAL',6)] if trusted else []) + ([('SOUR',6)] if source else [])) if soc_valid else None,'quality':'unavailable' if not soc_valid else 'runtime_estimate' if trusted and raw else 'trusted_cumulative' if trusted else 'untrusted'},
         'victron_temperature':{'value_c':state.profile.victron_temperature_default_c,'quality':'configured_default' if state.profile.victron_temperature_default_c is not None else 'unavailable','measured':False},

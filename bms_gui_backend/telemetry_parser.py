@@ -237,23 +237,28 @@ def parse_telemetry_line(line: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> Par
         if value not in {"0", "1"}:
             return ParsedLine(raw=raw, level="warning", key=key)
         parsed_value = int(value)
-    elif key == "PCFG":
+    elif key in {"PCFG", "PC10"}:
         parts = value.split(',')
         pairs = [part.split('=', 1) for part in parts]
         if len(pairs) != 5 or any(len(pair) != 2 for pair in pairs) or len({pair[0] for pair in pairs}) != 5:
             return ParsedLine(raw=raw, level="warning", key=key)
         fields = dict(pairs)
-        if set(fields) != {"cell", "series", "parallel", "pack", "known"} or any(not re.fullmatch('[0-9]{1,5}', item) for item in fields.values()):
+        digits = r'[0-9]{1,6}' if key == 'PC10' else r'[0-9]{1,5}'
+        if set(fields) != {"cell", "series", "parallel", "pack", "known"} or any(not re.fullmatch(digits, item) for item in fields.values()):
             return ParsedLine(raw=raw, level="warning", key=key)
         parsed_value = {name:int(item) for name,item in fields.items()}
         cell, series, parallel, pack, known = [parsed_value[name] for name in ('cell','series','parallel','pack','known')]
         # Earlier firmware could persist up to 64 parallel cells within 2000 Ah.
-        max_parallel = 64 if pack <= LEGACY_PACK_AH else 24
-        valid_geometry = 1 <= cell <= 2000 and 1 <= parallel <= max_parallel and cell * parallel == pack
-        if (series != 16 or not 1 <= pack <= max_pack_ah or known not in {0, 1}
+        scale = 10 if key == "PC10" else 1
+        ceiling = 10000 if key == "PC10" else max_pack_ah
+        max_parallel = 64 if cell % scale == 0 and pack <= LEGACY_PACK_AH * scale else 24
+        valid_geometry = scale <= cell <= 2000 * scale and 1 <= parallel <= max_parallel and cell * parallel == pack
+        if (series != 16 or not scale <= pack <= ceiling * scale or known not in {0, 1}
                 or known == 1 and not valid_geometry or known == 0 and (cell != 0 or parallel != 0)):
             return ParsedLine(raw=raw, level="warning", key=key)
         parsed_value['known'] = known == 1
+        if key == 'PC10':
+            parsed_value.update(cell=cell / 10, pack=pack / 10)
     elif key == "SOUR":
         parsed_value = parse_source_status(value)
         if parsed_value is None:
@@ -295,12 +300,14 @@ def parse_telemetry_line(line: str, *, max_pack_ah: int = LEGACY_PACK_AH) -> Par
         parsed_value = _parse_float(value)
         if isinstance(parsed_value, float):
             parsed_value /= 100.0
-    elif key in {"CAPA", "RCAP"}:
+    elif key in {"CAPA", "CA10", "RCAP"}:
         if not re.fullmatch(r"[0-9]{1,9}", value):
             return ParsedLine(raw=raw, level="warning", key=key)
         number = int(value)
         if key == "CAPA" and 1 <= number <= max_pack_ah:
             parsed_value = number
+        elif key == "CA10" and 10 <= number <= 100000:
+            parsed_value = number / 10
         elif key == "RCAP" and number <= 100 * max_pack_ah:
             parsed_value = number / 100.0
         else:
